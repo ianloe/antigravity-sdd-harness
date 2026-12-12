@@ -23,18 +23,24 @@ RUN set -eux; \
     chmod +x /usr/local/bin/agy; \
     rm -f /tmp/agy.tar.gz
 
-RUN useradd -m -s /bin/bash agent \
-    && mkdir -p /home/agent/.gemini/antigravity-cli /workspace /app \
-    && chown -R agent:agent /home/agent/.gemini /workspace /app
+RUN useradd -m -u 1000 -s /bin/bash agent \
+    && groupadd -g 1001 runner \
+    && useradd -u 1001 -g 1001 -M -s /usr/sbin/nologin runner \
+    && mkdir -p /home/agent/.gemini/antigravity-cli /workspace /app /run/agent \
+    && chown -R agent:agent /home/agent/.gemini /workspace \
+    && chown 1000:1001 /run/agent \
+    && chmod 0770 /run/agent
 
 WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip3 install --no-cache-dir --break-system-packages -r /app/requirements.txt
 
-COPY runner.py /app/runner.py
-RUN chown -R agent:agent /app
+COPY runner.py agy_worker.py entrypoint.py /app/
+RUN chown -R runner:runner /app \
+    && chmod 0755 /app \
+    && chmod 0640 /app/runner.py \
+    && chmod 0644 /app/agy_worker.py /app/entrypoint.py
 
-USER agent
 WORKDIR /workspace
 EXPOSE 8090
-CMD ["uvicorn", "runner:app", "--host", "0.0.0.0", "--port", "8090", "--app-dir", "/app"]
+CMD ["python3", "/app/entrypoint.py"]

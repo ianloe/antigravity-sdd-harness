@@ -14,6 +14,11 @@ services:
       - agy_home:/home/agent/.gemini
     expose:
       - "8090"
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
     networks:
       - agent_net
 
