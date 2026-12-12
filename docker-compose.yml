@@ -4,7 +4,7 @@ services:
       context: ./agent
     restart: unless-stopped
     environment:
-      - RUNNER_TOKEN=${RUNNER_TOKEN:-specstudio-internal-runner-token}
+      - RUNNER_TOKEN=${RUNNER_TOKEN:?RUNNER_TOKEN must be set in .env}
       - WORKSPACE_DIR=/workspace
       - AGY_CLI_DISABLE_AUTO_UPDATE=true
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
@@ -22,7 +22,7 @@ services:
       context: ./checker
     restart: unless-stopped
     environment:
-      - CHECKER_TOKEN=${CHECKER_TOKEN:-specstudio-internal-checker-token}
+      - CHECKER_TOKEN=${CHECKER_TOKEN:?CHECKER_TOKEN must be set in .env}
       - WORKSPACE_DIR=/workspace
     volumes:
       - ./workspace:/workspace:rw
@@ -65,9 +65,9 @@ services:
       - "127.0.0.1:${STUDIO_PORT:-8080}:8080"
     environment:
       - STUDIO_PASSWORD=${STUDIO_PASSWORD:?STUDIO_PASSWORD must be set in .env}
-      - RUNNER_TOKEN=${RUNNER_TOKEN:-specstudio-internal-runner-token}
+      - RUNNER_TOKEN=${RUNNER_TOKEN:?RUNNER_TOKEN must be set in .env}
       - RUNNER_URL=http://agent:8090
-      - CHECKER_TOKEN=${CHECKER_TOKEN:-specstudio-internal-checker-token}
+      - CHECKER_TOKEN=${CHECKER_TOKEN:?CHECKER_TOKEN must be set in .env}
       - CHECKER_URL=http://checker:8091
       - PREVIEW_SOCK=/run/preview/ctrl.sock
       - AGENT_BACKEND=${AGENT_BACKEND:-live}

@@ -13,7 +13,9 @@ from pydantic import BaseModel
 
 app = FastAPI(title="Spec Studio Agent Runner")
 
-RUNNER_TOKEN = os.environ.get("RUNNER_TOKEN", "")
+RUNNER_TOKEN = os.environ.get("RUNNER_TOKEN", "").strip()
+if len(RUNNER_TOKEN) < 32 or RUNNER_TOKEN in {"specstudio-internal-runner-token", "changeme"} or RUNNER_TOKEN.lower().startswith("changeme"):
+    raise RuntimeError("RUNNER_TOKEN must be at least 32 characters and not a default/example value")
 WORKSPACE_DIR = os.environ.get("WORKSPACE_DIR", "/workspace")
 
 

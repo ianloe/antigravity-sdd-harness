@@ -7,7 +7,9 @@ from pydantic import BaseModel
 
 app = FastAPI(title="Spec Studio Isolated Checker")
 
-CHECKER_TOKEN = os.environ.get("CHECKER_TOKEN", "")
+CHECKER_TOKEN = os.environ.get("CHECKER_TOKEN", "").strip()
+if len(CHECKER_TOKEN) < 32 or CHECKER_TOKEN in {"specstudio-internal-checker-token", "changeme"} or CHECKER_TOKEN.lower().startswith("changeme"):
+    raise RuntimeError("CHECKER_TOKEN must be at least 32 characters and not a default/example value")
 SOCK_PATH = "/run/checker/exec.sock"
 
 

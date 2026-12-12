@@ -39,6 +39,8 @@ active_runs: dict[str, asyncio.Event] = {}
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    auth.validate_secret_token("RUNNER_TOKEN", RUNNER_TOKEN)
+    auth.validate_secret_token("CHECKER_TOKEN", os.environ.get("CHECKER_TOKEN", ""))
     db.init_db()
     git_ops.ensure_git_repo(WORKSPACE_DIR)
     compiler.write_compiled_rules(db.list_specs(), GENERATED_AGENTS_DIR)

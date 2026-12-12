@@ -63,12 +63,12 @@ Before every turn, Spec Studio regenerates `./generated_agents/` (mounted read-o
 
 ## Quickstart
 
-1. **Configure `.env`**:
+1. **Generate `.env` with strong random secrets**:
    ```bash
-   cp .env.example .env
+   ./scripts/setup-env.sh
    ```
-   Edit `.env` and set `STUDIO_PASSWORD`.
-   - `AGENT_BACKEND=fake` starts with `FakeBackend` (replays recorded `stream-json` events for safe UI/workflow testing); set `AGENT_BACKEND=live` for real `agy` runs.
+   This writes random `STUDIO_PASSWORD`, `RUNNER_TOKEN`, and `CHECKER_TOKEN` values into `.env` (mode `0600`).
+   - `AGENT_BACKEND=live` runs the real `agy` CLI (`fake` replays recorded events for tests).
    - Optional: `STUDIO_PORT` (default `8080`), `PREVIEW_PORT` (default `8095`).
 
 2. **Start the stack**:
