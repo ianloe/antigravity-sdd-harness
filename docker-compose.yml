@@ -1,0 +1,42 @@
+services:
+  agent:
+    build:
+      context: ./agent
+    restart: unless-stopped
+    environment:
+      - RUNNER_TOKEN=${RUNNER_TOKEN:-specstudio-internal-runner-token}
+      - WORKSPACE_DIR=/workspace
+      - AGY_CLI_DISABLE_AUTO_UPDATE=true
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    volumes:
+      - ./workspace:/workspace:rw
+      - ./generated_agents:/workspace/.agents:ro
+      - agy_home:/home/agent/.gemini
+    expose:
+      - "8090"
+
+  studio:
+    build:
+      context: ./studio
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${STUDIO_PORT:-8080}:8080"
+      - "127.0.0.1:${PREVIEW_PORT:-8095}:8095"
+    environment:
+      - STUDIO_PASSWORD=${STUDIO_PASSWORD:?STUDIO_PASSWORD must be set in .env}
+      - RUNNER_TOKEN=${RUNNER_TOKEN:-specstudio-internal-runner-token}
+      - RUNNER_URL=http://agent:8090
+      - AGENT_BACKEND=${AGENT_BACKEND:-fake}
+      - WORKSPACE_DIR=/workspace
+      - GENERATED_AGENTS_DIR=/generated_agents
+      - DB_PATH=/data/studio.db
+    volumes:
+      - ./workspace:/workspace:rw
+      - ./generated_agents:/generated_agents:rw
+      - studio_data:/data
+    depends_on:
+      - agent
+
+volumes:
+  agy_home:
+  studio_data:

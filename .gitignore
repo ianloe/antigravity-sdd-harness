@@ -1,0 +1,11 @@
+.env
+.DS_Store
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+studio/frontend/dist/
+generated_agents/
+workspace/
+*.db
+*.sqlite3

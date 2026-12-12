@@ -1,0 +1,40 @@
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl git python3 python3-pip python3-venv bash jq \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+ENV AGY_VERSION=1.5.29
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+
+RUN set -eux; \
+    if [ "$TARGETARCH" = "arm64" ]; then \
+      URL="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/linux-arm/cli_linux_arm64.tar.gz"; \
+      SHA="040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b"; \
+    else \
+      URL="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/linux-x64/cli_linux_x64.tar.gz"; \
+      SHA="c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26"; \
+    fi; \
+    curl -fsSL -o /tmp/agy.tar.gz "$URL"; \
+    echo "$SHA  /tmp/agy.tar.gz" | sha512sum -c -; \
+    tar -xzf /tmp/agy.tar.gz -C /usr/local/bin antigravity; \
+    mv /usr/local/bin/antigravity /usr/local/bin/agy; \
+    chmod +x /usr/local/bin/agy; \
+    rm -f /tmp/agy.tar.gz
+
+RUN useradd -m -s /bin/bash agent \
+    && mkdir -p /home/agent/.gemini/antigravity-cli /workspace /app \
+    && chown -R agent:agent /home/agent/.gemini /workspace /app
+
+WORKDIR /app
+COPY requirements.txt /app/requirements.txt
+RUN pip3 install --no-cache-dir --break-system-packages -r /app/requirements.txt
+
+COPY runner.py /app/runner.py
+RUN chown -R agent:agent /app
+
+USER agent
+WORKDIR /workspace
+EXPOSE 8090
+CMD ["uvicorn", "runner:app", "--host", "0.0.0.0", "--port", "8090", "--app-dir", "/app"]

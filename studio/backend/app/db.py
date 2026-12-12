@@ -1,0 +1,487 @@
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_PATH = os.environ.get("DB_PATH", "/data/studio.db")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def get_conn() -> sqlite3.Connection:
+    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    try:
+        os.chmod(DB_PATH, 0o600)
+    except OSError:
+        pass
+    return conn
+
+
+def init_db() -> None:
+    conn = get_conn()
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS auth_tokens (
+                token TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS specs (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                version TEXT NOT NULL,
+                description TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                globs TEXT NOT NULL,
+                priority INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                requirements_json TEXT NOT NULL,
+                checks_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                agy_conversation_id TEXT,
+                model TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS turns (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                model TEXT,
+                status TEXT NOT NULL,
+                response TEXT NOT NULL,
+                events_json TEXT NOT NULL,
+                active_specs_json TEXT NOT NULL,
+                usage_json TEXT,
+                error TEXT,
+                commit_sha TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS approved_checks (
+                spec_id TEXT NOT NULL,
+                check_name TEXT NOT NULL,
+                command TEXT NOT NULL,
+                approved_at TEXT NOT NULL,
+                PRIMARY KEY (spec_id, check_name)
+            );
+            """
+        )
+        conn.commit()
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(turns)").fetchall()]
+        if "commit_sha" not in cols:
+            conn.execute("ALTER TABLE turns ADD COLUMN commit_sha TEXT")
+            conn.commit()
+        seed_starter_specs(conn)
+    finally:
+        conn.close()
+
+
+def seed_starter_specs(conn: sqlite3.Connection) -> None:
+    count = conn.execute("SELECT COUNT(*) FROM specs").fetchone()[0]
+    if count > 0:
+        return
+    starters = [
+        {
+            "id": "security-baseline",
+            "title": "Security Baseline",
+            "version": "1.0.0",
+            "description": "Core security hygiene for generated code and secrets.",
+            "mode": "always",
+            "globs": "",
+            "priority": 100,
+            "enabled": 1,
+            "requirements": [
+                {
+                    "id": "SEC-1",
+                    "level": "MUST NOT",
+                    "text": "Never hardcode API keys, passwords, or tokens in source files.",
+                    "verify": "Inspect diff and source files for secret literals.",
+                },
+                {
+                    "id": "SEC-2",
+                    "level": "MUST",
+                    "text": "Validate and sanitize all external inputs before use.",
+                    "verify": "Check request handlers and subprocess arguments.",
+                },
+            ],
+            "checks": [],
+        },
+        {
+            "id": "testing",
+            "title": "Testing Standards",
+            "version": "1.0.0",
+            "description": "Require automated tests for new behavior and bug fixes.",
+            "mode": "always",
+            "globs": "",
+            "priority": 90,
+            "enabled": 1,
+            "requirements": [
+                {
+                    "id": "TEST-1",
+                    "level": "MUST",
+                    "text": "Add or update unit tests covering new behavior and edge cases.",
+                    "verify": "Run test suite and verify all new tests pass.",
+                }
+            ],
+            "checks": [],
+        },
+        {
+            "id": "python-style",
+            "title": "Python Style",
+            "version": "1.0.0",
+            "description": "Type annotations and clean structure for Python modules.",
+            "mode": "glob",
+            "globs": "*.py, **/*.py",
+            "priority": 80,
+            "enabled": 1,
+            "requirements": [
+                {
+                    "id": "PY-1",
+                    "level": "SHOULD",
+                    "text": "Use type hints on public functions and keep functions focused.",
+                    "verify": "Review function signatures in modified .py files.",
+                }
+            ],
+            "checks": [],
+        },
+    ]
+    now = _now()
+    for s in starters:
+        conn.execute(
+            """
+            INSERT INTO specs (id, title, version, description, mode, globs, priority, enabled, requirements_json, checks_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                s["id"],
+                s["title"],
+                s["version"],
+                s["description"],
+                s["mode"],
+                s["globs"],
+                s["priority"],
+                s["enabled"],
+                json.dumps(s["requirements"]),
+                json.dumps(s["checks"]),
+                now,
+            ),
+        )
+    conn.commit()
+
+
+def save_token(token: str) -> None:
+    conn = get_conn()
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO auth_tokens (token, created_at) VALUES (?, ?)",
+            (token, _now()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def token_exists(token: str) -> bool:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT 1 FROM auth_tokens WHERE token = ?", (token,)).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+def list_specs() -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM specs ORDER BY priority DESC, id ASC"
+        ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "version": r["version"],
+                "description": r["description"],
+                "mode": r["mode"],
+                "globs": r["globs"],
+                "priority": r["priority"],
+                "enabled": bool(r["enabled"]),
+                "requirements": json.loads(r["requirements_json"]),
+                "checks": json.loads(r["checks_json"]),
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def toggle_spec(spec_id: str, enabled: bool) -> dict | None:
+    conn = get_conn()
+    try:
+        conn.execute(
+            "UPDATE specs SET enabled = ?, updated_at = ? WHERE id = ?",
+            (1 if enabled else 0, _now(), spec_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_spec(spec_id)
+
+
+def get_spec(spec_id: str) -> dict | None:
+    for s in list_specs():
+        if s["id"] == spec_id:
+            return s
+    return None
+
+
+def upsert_spec(spec: dict) -> dict:
+    conn = get_conn()
+    now = _now()
+    try:
+        conn.execute(
+            """
+            INSERT INTO specs (id, title, version, description, mode, globs, priority, enabled, requirements_json, checks_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title=excluded.title,
+                version=excluded.version,
+                description=excluded.description,
+                mode=excluded.mode,
+                globs=excluded.globs,
+                priority=excluded.priority,
+                enabled=excluded.enabled,
+                requirements_json=excluded.requirements_json,
+                checks_json=excluded.checks_json,
+                updated_at=excluded.updated_at
+            """,
+            (
+                spec["id"],
+                spec["title"],
+                spec.get("version", "1.0.0"),
+                spec.get("description", ""),
+                spec.get("mode", "always"),
+                spec.get("globs", ""),
+                int(spec.get("priority", 100)),
+                1 if spec.get("enabled", True) else 0,
+                json.dumps(spec.get("requirements", [])),
+                json.dumps(spec.get("checks", [])),
+                now,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_spec(spec["id"])  # type: ignore[return-value]
+
+
+def delete_spec(spec_id: str) -> bool:
+    conn = get_conn()
+    try:
+        cur = conn.execute("DELETE FROM specs WHERE id = ?", (spec_id,))
+        conn.execute("DELETE FROM approved_checks WHERE spec_id = ?", (spec_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def get_approved_checks() -> dict[tuple[str, str], str]:
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT spec_id, check_name, command FROM approved_checks").fetchall()
+        return {(r["spec_id"], r["check_name"]): r["command"] for r in rows}
+    finally:
+        conn.close()
+
+
+def approve_check(spec_id: str, check_name: str, command: str) -> None:
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO approved_checks (spec_id, check_name, command, approved_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(spec_id, check_name) DO UPDATE SET
+                command=excluded.command,
+                approved_at=excluded.approved_at
+            """,
+            (spec_id, check_name, command, _now()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_sessions() -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM sessions ORDER BY updated_at DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def create_session(title: str = "New Session", model: str | None = None) -> dict:
+    sid = str(uuid.uuid4())
+    now = _now()
+    conn = get_conn()
+    try:
+        conn.execute(
+            "INSERT INTO sessions (id, title, agy_conversation_id, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (sid, title, None, model, now, now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def get_session(session_id: str) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def update_session_conversation(session_id: str, agy_conversation_id: str | None, model: str | None = None, title: str | None = None) -> None:
+    conn = get_conn()
+    try:
+        if title:
+            conn.execute(
+                "UPDATE sessions SET agy_conversation_id = COALESCE(?, agy_conversation_id), model = COALESCE(?, model), title = ?, updated_at = ? WHERE id = ?",
+                (agy_conversation_id, model, title, _now(), session_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE sessions SET agy_conversation_id = COALESCE(?, agy_conversation_id), model = COALESCE(?, model), updated_at = ? WHERE id = ?",
+                (agy_conversation_id, model, _now(), session_id),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_turns(session_id: str) -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM turns WHERE session_id = ? ORDER BY created_at ASC",
+            (session_id,),
+        ).fetchall()
+        out = []
+        for r in rows:
+            out.append(
+                {
+                    "id": r["id"],
+                    "session_id": r["session_id"],
+                    "prompt": r["prompt"],
+                    "mode": r["mode"],
+                    "model": r["model"],
+                    "status": r["status"],
+                    "response": r["response"],
+                    "events": json.loads(r["events_json"]),
+                    "active_specs": json.loads(r["active_specs_json"]),
+                    "usage": json.loads(r["usage_json"]) if r["usage_json"] else None,
+                    "error": r["error"],
+                    "commit_sha": r["commit_sha"],
+                    "created_at": r["created_at"],
+                }
+            )
+        return out
+    finally:
+        conn.close()
+
+
+def get_turn(turn_id: str) -> dict | None:
+    conn = get_conn()
+    try:
+        r = conn.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
+        if not r:
+            return None
+        return {
+            "id": r["id"],
+            "session_id": r["session_id"],
+            "prompt": r["prompt"],
+            "mode": r["mode"],
+            "model": r["model"],
+            "status": r["status"],
+            "response": r["response"],
+            "events": json.loads(r["events_json"]),
+            "active_specs": json.loads(r["active_specs_json"]),
+            "usage": json.loads(r["usage_json"]) if r["usage_json"] else None,
+            "error": r["error"],
+            "commit_sha": r["commit_sha"],
+            "created_at": r["created_at"],
+        }
+    finally:
+        conn.close()
+
+
+def save_turn(
+    turn_id: str,
+    session_id: str,
+    prompt: str,
+    mode: str,
+    model: str | None,
+    status: str,
+    response: str,
+    events: list[dict],
+    active_specs: list[dict],
+    usage: dict | None,
+    error: str | None,
+    commit_sha: str | None = None,
+) -> None:
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO turns
+            (id, session_id, prompt, mode, model, status, response, events_json, active_specs_json, usage_json, error, commit_sha, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                turn_id,
+                session_id,
+                prompt,
+                mode,
+                model,
+                status,
+                response,
+                json.dumps(events),
+                json.dumps(active_specs),
+                json.dumps(usage) if usage else None,
+                error,
+                commit_sha,
+                _now(),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
