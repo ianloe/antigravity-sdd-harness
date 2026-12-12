@@ -12,8 +12,9 @@ const browser = await chromium.launch({
   args: ["--no-proxy-server"],
 });
 
+let page;
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.goto(STUDIO_URL, { waitUntil: "networkidle" });
 
   // 1. Sign in
@@ -35,8 +36,14 @@ try {
   assert(specsText.includes("Testing Standards"), "Missing Testing Standards spec");
   assert(specsText.includes("Python Style"), "Missing Python Style spec");
 
-  // 3. Ensure FakeBackend is selected, start a new session, send a prompt, and verify streaming response + active spec chips
-  await page.selectOption('select[aria-label="Backend mode"]', "fake");
+  // 3. Switch backend to fake for deterministic E2E, start a new session, send a prompt, and verify streaming response + active spec chips
+  await page.evaluate(async () => {
+    const tok = sessionStorage.getItem("spec_studio_bearer_token");
+    await fetch("/api/settings/backend?mode=fake", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+  });
   await promptPanel.locator('button:has-text("+ New")').click();
   const chipsText = await promptPanel.locator('div[aria-label="Active specs"]').innerText();
   assert(chipsText.includes("security-baseline"), "Missing active spec chip");
@@ -58,5 +65,16 @@ try {
 
   console.log("Browser 3-panel E2E test PASSED");
 } finally {
+  await page
+    .evaluate(async () => {
+      const tok = sessionStorage.getItem("spec_studio_bearer_token");
+      if (tok) {
+        await fetch("/api/settings/backend?mode=live", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+      }
+    })
+    .catch(() => {});
   await browser.close();
 }

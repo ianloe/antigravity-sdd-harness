@@ -26,7 +26,7 @@ services:
       - STUDIO_PASSWORD=${STUDIO_PASSWORD:?STUDIO_PASSWORD must be set in .env}
       - RUNNER_TOKEN=${RUNNER_TOKEN:-specstudio-internal-runner-token}
       - RUNNER_URL=http://agent:8090
-      - AGENT_BACKEND=${AGENT_BACKEND:-fake}
+      - AGENT_BACKEND=${AGENT_BACKEND:-live}
       - WORKSPACE_DIR=/workspace
       - GENERATED_AGENTS_DIR=/generated_agents
       - DB_PATH=/data/studio.db

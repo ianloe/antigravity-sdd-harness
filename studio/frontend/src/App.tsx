@@ -389,23 +389,6 @@ export function App() {
             alt="Google Antigravity Spec Studio"
             style={{ height: 28, borderRadius: 4, display: "block" }}
           />
-          <select
-            className="select"
-            style={{ padding: "2px 8px", fontSize: 12 }}
-            value={health?.backend ?? "fake"}
-            onChange={async (e) => {
-              const mode = e.target.value as "fake" | "live";
-              await api.setBackendMode(mode);
-              const [h, md] = await Promise.all([api.fetchHealth(), api.fetchModels()]);
-              setHealth(h);
-              setModels(md);
-              if (md.length > 0) setSelectedModel(md[0].slug);
-            }}
-            aria-label="Backend mode"
-          >
-            <option value="fake">Backend: Fake</option>
-            <option value="live">Backend: Live (agy)</option>
-          </select>
           <span className={`badge ${health?.agent_reachable ? "ok" : "err"}`}>
             Agent: {health?.agent_reachable ? "connected" : "unreachable"}
           </span>
