@@ -405,9 +405,26 @@ def main() -> None:
     args = tool.get("args", {})
     if not isinstance(args, dict):
         deny("Invalid toolCall args")
+    print(f"[pre_tool_hook] tool={name} keys={sorted(args.keys())}", file=sys.stderr)
 
     if name in SAFE_FILE_TOOLS:
-        for key in ("Path", "TargetFile", "DirectoryPath", "SearchPath", "SearchDirectory", "path", "file_path"):
+        path_keys = (
+            "Path",
+            "TargetFile",
+            "TargetPath",
+            "AbsolutePath",
+            "FilePath",
+            "DirectoryPath",
+            "SearchPath",
+            "SearchDirectory",
+            "NotebookPath",
+            "path",
+            "file_path",
+            "target_file",
+            "directory_path",
+            "search_path",
+        )
+        for key in path_keys:
             val = str(args.get(key) or "")
             if val and not is_in_workspace(val):
                 deny(f"Access outside /workspace denied: {val}")

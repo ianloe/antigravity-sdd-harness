@@ -79,3 +79,25 @@ def test_h2_invert_hook_logic_and_fail_closed(tmp_path: Path):
     )
     assert bad.returncode == 0
     assert json.loads(bad.stdout)["decision"] == "deny"
+
+
+def test_m6_tool_names_and_arg_keys(tmp_path):
+    """M6: Verified agy 1.5.29 tool names and all path arg keys are checked; unlisted denied."""
+    compiler.write_hooks_config(tmp_path)
+    hook = tmp_path / "pre_tool_hook.py"
+
+    # Verified agy 1.5.29 file tools with outside paths must be denied
+    for tool_name, args in [
+        ("read_file", {"Path": "/etc/passwd"}),
+        ("write_file", {"Path": "/tmp/m6_outside.txt", "Content": "x"}),
+        ("edit_file", {"Path": "/tmp/m6_outside.txt", "Target": "a", "Replacement": "b"}),
+        ("view_file", {"AbsolutePath": "/etc/passwd"}),
+        ("write_to_file", {"TargetFile": "/tmp/m6_outside.txt"}),
+        ("read_file", {"FilePath": "/etc/passwd"}),
+    ]:
+        res = _run_hook(hook, {"toolCall": {"name": tool_name, "args": args}})
+        assert res["decision"] == "deny", f"Expected deny for {tool_name} {args}, got {res}"
+
+    # Unlisted tools (even in agy init.tools, e.g. notebook_edit) must be denied
+    unlisted = _run_hook(hook, {"toolCall": {"name": "notebook_edit", "args": {"Path": "/workspace/a.ipynb"}}})
+    assert unlisted["decision"] == "deny"
