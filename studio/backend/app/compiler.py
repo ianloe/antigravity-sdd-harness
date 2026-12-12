@@ -380,10 +380,11 @@ if name == "run_command":
 
     # Require interactive approval in Spec Studio UI for package installs or network/stateful commands
     if re.search(r"\\b(pip|pip3|npm\\s+install|apt-get|curl|wget)\\b", cmd):
+        hook_token = os.environ.get("SPEC_STUDIO_HOOK_TOKEN", "")
         req = urllib.request.Request(
-            "http://127.0.0.1:8090/internal/hook-approval",
+            "http://127.0.0.1:8092/internal/hook-approval",
             data=json.dumps({"tool_name": name, "args": args, "reason": "Command requires approval in Spec Studio"}).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Hook-Token": hook_token},
         )
         try:
             with urllib.request.urlopen(req, timeout=125) as resp:

@@ -3,20 +3,50 @@ import hmac
 import json
 import os
 import re
+import secrets
 import signal
 import uuid
+from contextlib import asynccontextmanager
 from typing import Any
 
+import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-
-app = FastAPI(title="Spec Studio Agent Runner")
 
 RUNNER_TOKEN = os.environ.get("RUNNER_TOKEN", "").strip()
 if len(RUNNER_TOKEN) < 32 or RUNNER_TOKEN in {"specstudio-internal-runner-token", "changeme"} or RUNNER_TOKEN.lower().startswith("changeme"):
     raise RuntimeError("RUNNER_TOKEN must be at least 32 characters and not a default/example value")
 WORKSPACE_DIR = os.environ.get("WORKSPACE_DIR", "/workspace")
+
+_run_lock = asyncio.Lock()
+_active_proc: asyncio.subprocess.Process | None = None
+_active_queue: asyncio.Queue[dict[str, Any] | None] | None = None
+_active_hook_token: str = ""
+_pending_approvals: dict[str, asyncio.Future[dict[str, str]]] = {}
+_login_proc: asyncio.subprocess.Process | None = None
+
+hook_app = FastAPI(title="Spec Studio Loopback Hook Bridge")
+
+
+def verify_hook_token(x_hook_token: str = Header(default="")) -> None:
+    if not _active_hook_token or not hmac.compare_digest(x_hook_token, _active_hook_token):
+        raise HTTPException(status_code=401, detail="Invalid or missing per-turn hook token")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    cfg = uvicorn.Config(hook_app, host="127.0.0.1", port=8092, log_level="warning")
+    srv = uvicorn.Server(cfg)
+    task = asyncio.create_task(srv.serve())
+    try:
+        yield
+    finally:
+        srv.should_exit = True
+        await task
+
+
+app = FastAPI(title="Spec Studio Agent Runner", lifespan=lifespan)
 
 
 def verify_runner_token(x_runner_token: str = Header(default="")) -> None:
@@ -45,13 +75,6 @@ class DecisionRequest(BaseModel):
 
 class LoginCodeRequest(BaseModel):
     code: str
-
-
-_run_lock = asyncio.Lock()
-_active_proc: asyncio.subprocess.Process | None = None
-_active_queue: asyncio.Queue[dict[str, Any] | None] | None = None
-_pending_approvals: dict[str, asyncio.Future[dict[str, str]]] = {}
-_login_proc: asyncio.subprocess.Process | None = None
 
 
 @app.get("/health")
@@ -145,11 +168,11 @@ async def list_models() -> dict[str, object]:
     return {"models": models}
 
 
-@app.post("/internal/hook-approval")
+@hook_app.post("/internal/hook-approval", dependencies=[Depends(verify_hook_token)])
 async def internal_hook_approval(req: HookApprovalRequest) -> dict[str, str]:
-    """Called by .agents/pre_tool_hook.py on localhost to ask Studio UI for approval."""
+    """Called by .agents/pre_tool_hook.py on 127.0.0.1:8092 with per-turn X-Hook-Token."""
     if _active_queue is None:
-        return {"decision": "deny", "reason": "No active runner turn"}
+        raise HTTPException(status_code=409, detail="No active runner turn")
     approval_id = str(uuid.uuid4())
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[dict[str, str]] = loop.create_future()
@@ -230,10 +253,11 @@ async def run_turn(req: RunRequest) -> StreamingResponse:
         raise HTTPException(status_code=409, detail="Runner is busy with another turn")
 
     async def stream():
-        global _active_proc, _active_queue
+        global _active_proc, _active_queue, _active_hook_token
         async with _run_lock:
             queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
             _active_queue = queue
+            _active_hook_token = secrets.token_urlsafe(32)
 
             args = [
                 "agy",
@@ -254,6 +278,7 @@ async def run_turn(req: RunRequest) -> StreamingResponse:
                 args.extend(["--mode", req.mode])
 
             clean_env = {k: v for k, v in os.environ.items() if k != "RUNNER_TOKEN"}
+            clean_env["SPEC_STUDIO_HOOK_TOKEN"] = _active_hook_token
             proc = await asyncio.create_subprocess_exec(
                 *args,
                 cwd=WORKSPACE_DIR,
@@ -306,5 +331,6 @@ async def run_turn(req: RunRequest) -> StreamingResponse:
             finally:
                 _active_proc = None
                 _active_queue = None
+                _active_hook_token = ""
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
