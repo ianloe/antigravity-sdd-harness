@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
+import bannerUrl from "./assets/spec-studio-banner.jpg";
 import { SpecEditor } from "./SpecEditor";
 import type { AppPreviewStatus, ChecksEvaluation, ModelOption, Session, SpecAnalysis, SpecItem, StreamEvent, Turn, TurnDiff } from "./types";
 
@@ -294,6 +295,11 @@ export function App() {
     return (
       <div className="login-shell">
         <form className="login-card" onSubmit={handleLogin}>
+          <img
+            src={bannerUrl}
+            alt="Google Antigravity Spec Studio"
+            style={{ width: "100%", borderRadius: 6, display: "block" }}
+          />
           <h1>Spec Studio Sign In</h1>
           <p className="muted" style={{ margin: 0 }}>
             Enter the password configured in <code>.env</code> (<code>STUDIO_PASSWORD</code>).
@@ -320,7 +326,11 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <span className="brand">Spec Studio</span>
+          <img
+            src={bannerUrl}
+            alt="Google Antigravity Spec Studio"
+            style={{ height: 28, borderRadius: 4, display: "block" }}
+          />
           <select
             className="select"
             style={{ padding: "2px 8px", fontSize: 12 }}

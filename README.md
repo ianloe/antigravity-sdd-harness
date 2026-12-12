@@ -1,3 +1,5 @@
+![Google Antigravity Spec Studio](assets/spec-studio-banner.jpg)
+
 # Spec Studio — Antigravity SDD Harness
 
 A single-user web GUI and Dockerized execution harness for **spec-driven development (SDD)** powered by the official Antigravity CLI (`agy`).
