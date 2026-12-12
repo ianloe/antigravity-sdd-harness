@@ -39,7 +39,7 @@ Browser (127.0.0.1:8080)
 └───────────────────┘    └──────────────────┘    └──────────────────┘
 ```
 [![Architecture diagram of ianloe/antigravity-sdd-harness](https://gitdiagram.com/ianloe/antigravity-sdd-harness/diagram.png)](https://gitdiagram.com/ianloe/antigravity-sdd-harness?utm_source=readme&utm_medium=picture)
-```
+
 ### Three-Panel UI
 
 ![Spec Studio Three-Panel Dashboard](assets/spec-studio-screenshot.jpg)
