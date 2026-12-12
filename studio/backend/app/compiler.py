@@ -77,7 +77,9 @@ def spec_to_markdown(spec: dict[str, Any]) -> str:
             name = chk.get("name", "check")
             timeout = int(chk.get("timeout", 60))
             cmd = chk.get("command", "").strip()
-            lines.append(f"- **{name}** (`{timeout}s`): `{cmd}`")
+            covers = [str(c).strip() for c in chk.get("covers", []) if str(c).strip()]
+            covers_part = f" [covers: {', '.join(covers)}]" if covers else ""
+            lines.append(f"- **{name}** (`{timeout}s`){covers_part}: `{cmd}`")
     lines.append("")
     return "\n".join(lines)
 
@@ -123,7 +125,7 @@ def markdown_to_spec(md_text: str, fallback_id: str = "imported-spec") -> dict[s
         r"^\d+\.\s+(?:\[([^\]]+)\]\s+)?(?:\*\*(MUST NOT|MUST|SHOULD)\*\*| (MUST NOT|MUST|SHOULD))?:\s*(.+)$"
     )
     verify_pattern = re.compile(r"^\s*-\s*Verify:\s*(.+)$", re.IGNORECASE)
-    check_pattern = re.compile(r"^-\s+\*\*(.+?)\*\*\s*(?:\(`?(\d+)s`?\))?:\s*`(.+)`$")
+    check_pattern = re.compile(r"^-\s+\*\*(.+?)\*\*\s*(?:\(`?(\d+)s`?\))?(?:\s+\[covers:\s*([^\]]+)\])?:\s*`(.+)`$")
 
     in_checks = False
     for line in body.splitlines():
@@ -138,11 +140,14 @@ def markdown_to_spec(md_text: str, fallback_id: str = "imported-spec") -> dict[s
         if in_checks:
             cm = check_pattern.match(stripped)
             if cm:
+                raw_covers = cm.group(3) or ""
+                covers = [c.strip() for c in raw_covers.split(",") if c.strip()]
                 checks.append(
                     {
                         "name": cm.group(1).strip(),
                         "timeout": int(cm.group(2) or 60),
-                        "command": cm.group(3).strip(),
+                        "covers": covers,
+                        "command": cm.group(4).strip(),
                     }
                 )
             continue

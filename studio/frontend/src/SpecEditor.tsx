@@ -279,6 +279,16 @@ export function SpecEditor({ initial, isNew, onSave, onCancel }: SpecEditorProps
                   value={chk.command}
                   onChange={(e) => updateCheck(idx, { command: e.target.value })}
                 />
+                <input
+                  className="input"
+                  placeholder="Covers requirement IDs (comma-separated, e.g. REQ-1, REQ-2)"
+                  value={(chk.covers || []).join(", ")}
+                  onChange={(e) =>
+                    updateCheck(idx, {
+                      covers: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                    })
+                  }
+                />
               </div>
             ))}
           </div>

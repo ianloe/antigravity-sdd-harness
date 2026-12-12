@@ -98,14 +98,43 @@ def commit_turn(workspace_dir: Path, turn_id: str, prompt: str) -> tuple[str | N
     return sha.stdout.strip(), None
 
 
-def get_turn_diff(workspace_dir: Path, commit_sha: str | None) -> dict[str, Any]:
+def get_head_sha(workspace_dir: Path) -> str | None:
+    init_err = ensure_git_repo(workspace_dir)
+    if init_err:
+        return None
+    sha = _run_git(workspace_dir, "rev-parse", "HEAD")
+    return sha.stdout.strip() if sha.returncode == 0 else None
+
+
+def detect_test_or_check_changes(files: list[dict[str, str]]) -> bool:
+    for item in files:
+        p = item.get("path", "").lower()
+        name = Path(p).name
+        if (
+            "/tests/" in f"/{p}"
+            or p.startswith("tests/")
+            or name.startswith("test_")
+            or "_test." in name
+            or ".test." in name
+            or ".spec." in name
+            or name in {"pytest.ini", "pyproject.toml", "tox.ini", "conftest.py", "package.json", "vitest.config.ts", "jest.config.js"}
+        ):
+            return True
+    return False
+
+
+def get_turn_diff(workspace_dir: Path, commit_sha: str | None, base_commit_sha: str | None = None) -> dict[str, Any]:
     init_err = ensure_git_repo(workspace_dir)
     if init_err:
         return {"commit_sha": commit_sha, "files": [], "diff": "", "error": init_err}
     if not commit_sha:
         return {"commit_sha": None, "files": [], "diff": "", "error": None}
 
-    stat = _run_git(workspace_dir, "diff-tree", "--no-commit-id", "--name-status", "-r", commit_sha)
+    use_range = bool(base_commit_sha and base_commit_sha != commit_sha)
+    if use_range:
+        stat = _run_git(workspace_dir, "diff", "--name-status", f"{base_commit_sha}..{commit_sha}")
+    else:
+        stat = _run_git(workspace_dir, "diff-tree", "--no-commit-id", "--name-status", "-r", commit_sha)
     if stat.returncode != 0:
         return {"commit_sha": commit_sha, "files": [], "diff": "", "error": (stat.stderr or stat.stdout).strip()}
 
@@ -115,19 +144,32 @@ def get_turn_diff(workspace_dir: Path, commit_sha: str | None) -> dict[str, Any]
         if len(parts) == 2:
             files.append({"status": parts[0].strip(), "path": parts[1].strip()})
 
-    diff = _run_git(workspace_dir, "show", "--no-ext-diff", "--format=", "--patch", commit_sha)
+    if use_range:
+        diff = _run_git(workspace_dir, "diff", "--no-ext-diff", f"{base_commit_sha}..{commit_sha}")
+    else:
+        diff = _run_git(workspace_dir, "show", "--no-ext-diff", "--format=", "--patch", commit_sha)
     if diff.returncode != 0:
         return {"commit_sha": commit_sha, "files": files, "diff": "", "error": (diff.stderr or diff.stdout).strip()}
     return {"commit_sha": commit_sha, "files": files, "diff": diff.stdout, "error": None}
 
 
-def revert_turn(workspace_dir: Path, commit_sha: str) -> dict[str, Any]:
+def revert_turn(workspace_dir: Path, commit_sha: str, base_commit_sha: str | None = None) -> dict[str, Any]:
     init_err = ensure_git_repo(workspace_dir)
     if init_err:
         return {"reverted": False, "error": init_err}
-    res = _run_git(workspace_dir, "revert", "--no-edit", commit_sha)
-    if res.returncode != 0:
-        _run_git(workspace_dir, "revert", "--abort")
-        return {"reverted": False, "error": (res.stderr or res.stdout).strip()}
+    if base_commit_sha and base_commit_sha != commit_sha:
+        res = _run_git(workspace_dir, "revert", "--no-commit", f"{base_commit_sha}..{commit_sha}")
+        if res.returncode != 0:
+            _run_git(workspace_dir, "revert", "--abort")
+            return {"reverted": False, "error": (res.stderr or res.stdout).strip()}
+        c_res = _run_git(workspace_dir, "commit", "-m", f"Revert turn range {base_commit_sha[:8]}..{commit_sha[:8]}")
+        if c_res.returncode != 0:
+            _run_git(workspace_dir, "revert", "--abort")
+            return {"reverted": False, "error": (c_res.stderr or c_res.stdout).strip()}
+    else:
+        res = _run_git(workspace_dir, "revert", "--no-edit", commit_sha)
+        if res.returncode != 0:
+            _run_git(workspace_dir, "revert", "--abort")
+            return {"reverted": False, "error": (res.stderr or res.stdout).strip()}
     new_sha = _run_git(workspace_dir, "rev-parse", "HEAD").stdout.strip()
     return {"reverted": True, "revert_commit_sha": new_sha}

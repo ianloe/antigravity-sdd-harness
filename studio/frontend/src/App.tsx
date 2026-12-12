@@ -900,7 +900,7 @@ export function App() {
                     .filter((t) => t.commit_sha)
                     .map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.commit_sha?.slice(0, 7)} — {t.prompt.slice(0, 40)}
+                        {t.commit_sha?.slice(0, 7)}{t.modified_tests ? " [tests/checks modified]" : ""} — {t.prompt.slice(0, 40)}
                       </option>
                     ))}
                 </select>

@@ -34,7 +34,7 @@ def test_unapproved_checks_stay_unverified(monkeypatch, tmp_path: Path):
             "id": "s1",
             "enabled": True,
             "requirements": [{"id": "R-1", "level": "MUST", "text": "Pass check"}],
-            "checks": [{"name": "c1", "command": "echo OK", "timeout": 10}],
+            "checks": [{"name": "c1", "command": "echo OK", "timeout": 10, "covers": ["R-1"]}],
         }
     ]
     # No approval recorded
@@ -74,7 +74,7 @@ def test_failed_check_and_repair_prompt(monkeypatch, tmp_path: Path):
             "id": "testing",
             "enabled": True,
             "requirements": [{"id": "TEST-1", "level": "MUST", "text": "Tests pass"}],
-            "checks": [{"name": "pytest", "command": "echo FAIL_REASON && exit 1", "timeout": 10}],
+            "checks": [{"name": "pytest", "command": "echo FAIL_REASON && exit 1", "timeout": 10, "covers": ["TEST-1"]}],
         }
     ]
     res = asyncio.run(checks.evaluate_active_checks(tmp_path, specs, {("testing", "pytest"): "echo FAIL_REASON && exit 1"}))

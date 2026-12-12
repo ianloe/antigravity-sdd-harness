@@ -322,7 +322,7 @@ async def turn_diff(turn_id: str) -> dict[str, Any]:
     turn = db.get_turn(turn_id)
     if not turn:
         raise HTTPException(status_code=404, detail="Turn not found")
-    return git_ops.get_turn_diff(WORKSPACE_DIR, turn.get("commit_sha"))
+    return git_ops.get_turn_diff(WORKSPACE_DIR, turn.get("commit_sha"), turn.get("base_commit_sha"))
 
 
 class CheckApproveRequest(BaseModel):
@@ -379,7 +379,7 @@ async def turn_revert(turn_id: str) -> dict[str, Any]:
     turn = db.get_turn(turn_id)
     if not turn or not turn.get("commit_sha"):
         raise HTTPException(status_code=404, detail="No commit recorded for this turn")
-    return git_ops.revert_turn(WORKSPACE_DIR, turn["commit_sha"])
+    return git_ops.revert_turn(WORKSPACE_DIR, turn["commit_sha"], turn.get("base_commit_sha"))
 
 
 def _get_steering_changes() -> list[dict[str, Any]]:
@@ -438,6 +438,7 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
 
     async def worker() -> None:
         global latest_checks_eval
+        base_commit_sha = git_ops.get_head_sha(WORKSPACE_DIR)
         try:
             result = await get_backend().run_turn(
                 prompt=req.prompt,
@@ -484,6 +485,11 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
                     latest_checks_eval = eval_res
                     await queue.put({"event": "checks_update", "checks": eval_res})
 
+            modified_tests = False
+            if commit_sha:
+                diff_info = git_ops.get_turn_diff(WORKSPACE_DIR, commit_sha, base_commit_sha)
+                modified_tests = git_ops.detect_test_or_check_changes(diff_info.get("files", []))
+
             title_update = req.prompt[:48] if session.get("title") in ("New Session", "Default Session") else None
             db.update_session_conversation(session_id, new_cid, req.model, title_update)
             db.save_turn(
@@ -499,8 +505,10 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
                 usage=result.get("usage"),
                 error=result.get("error"),
                 commit_sha=commit_sha,
+                base_commit_sha=base_commit_sha,
+                modified_tests=modified_tests,
             )
-            await queue.put({"event": "turn_saved", "turn_id": turn_id, "commit_sha": commit_sha})
+            await queue.put({"event": "turn_saved", "turn_id": turn_id, "commit_sha": commit_sha, "modified_tests": modified_tests})
         except Exception as exc:
             err_evt = {"event": "result", "result": {"status": "ERROR", "error": str(exc), "response": ""}}
             recorded_events.append(err_evt)

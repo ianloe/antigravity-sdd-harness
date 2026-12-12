@@ -98,25 +98,27 @@ async def evaluate_active_checks(
             else:
                 res = await run_single_check(workspace_dir, sid, cname, cmd, timeout)
                 res["approved"] = True
+            res["covers"] = [str(c).strip() for c in chk.get("covers", []) if str(c).strip()]
             check_results.append(res)
             spec_check_outcomes.append(res)
 
-        # Map requirements: unverified unless spec has >=1 approved check and all ran & passed
+        # Map requirements: only checks explicitly listing req id in `covers` can verify it
         for req in spec.get("requirements", []):
             rid = req.get("id", "")
-            if not spec_check_outcomes:
+            covering = [c for c in spec_check_outcomes if rid and rid in c.get("covers", [])]
+            if not covering:
                 req_status = "unverified"
-                log = "No check commands defined for this spec."
-            elif any(c["status"] == "failed" for c in spec_check_outcomes):
+                log = "No check command covers this requirement."
+            elif any(c["status"] == "failed" for c in covering):
                 req_status = "failed"
-                failed = [c for c in spec_check_outcomes if c["status"] == "failed"]
+                failed = [c for c in covering if c["status"] == "failed"]
                 log = "\n".join(f"[{c['check_name']}] {c['output']}" for c in failed)
-            elif any(c["status"] == "unverified" for c in spec_check_outcomes):
+            elif any(c["status"] == "unverified" for c in covering):
                 req_status = "unverified"
-                log = "One or more check commands await exact approval."
+                log = "One or more covering check commands await exact approval."
             else:
                 req_status = "passed"
-                log = "\n".join(f"[{c['check_name']}] {c['output']}" for c in spec_check_outcomes)
+                log = "\n".join(f"[{c['check_name']}] {c['output']}" for c in covering)
 
             requirement_statuses.append(
                 {

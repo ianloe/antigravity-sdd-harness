@@ -102,6 +102,22 @@ def init_db() -> None:
         if "commit_sha" not in cols:
             conn.execute("ALTER TABLE turns ADD COLUMN commit_sha TEXT")
             conn.commit()
+        if "base_commit_sha" not in cols:
+            conn.execute("ALTER TABLE turns ADD COLUMN base_commit_sha TEXT")
+            conn.commit()
+        if "modified_tests" not in cols:
+            conn.execute("ALTER TABLE turns ADD COLUMN modified_tests INTEGER NOT NULL DEFAULT 0")
+            conn.commit()
+        # M7 migration: ensure every check entry in specs.checks_json has a `covers` list
+        for srow in conn.execute("SELECT id, checks_json FROM specs").fetchall():
+            try:
+                chks = json.loads(srow["checks_json"])
+            except Exception:
+                continue
+            if isinstance(chks, list) and any(isinstance(c, dict) and "covers" not in c for c in chks):
+                updated = [{**c, "covers": list(c.get("covers") or [])} if isinstance(c, dict) else c for c in chks]
+                conn.execute("UPDATE specs SET checks_json = ? WHERE id = ?", (json.dumps(updated), srow["id"]))
+        conn.commit()
         quarantine_invalid_specs(conn)
         seed_starter_specs(conn)
         seed_library_specs(conn)
@@ -498,6 +514,8 @@ def list_turns(session_id: str) -> list[dict]:
                     "usage": json.loads(r["usage_json"]) if r["usage_json"] else None,
                     "error": r["error"],
                     "commit_sha": r["commit_sha"],
+                    "base_commit_sha": r["base_commit_sha"],
+                    "modified_tests": bool(r["modified_tests"]) if "modified_tests" in r.keys() else False,
                     "created_at": r["created_at"],
                 }
             )
@@ -525,6 +543,8 @@ def get_turn(turn_id: str) -> dict | None:
             "usage": json.loads(r["usage_json"]) if r["usage_json"] else None,
             "error": r["error"],
             "commit_sha": r["commit_sha"],
+            "base_commit_sha": r["base_commit_sha"],
+            "modified_tests": bool(r["modified_tests"]) if "modified_tests" in r.keys() else False,
             "created_at": r["created_at"],
         }
     finally:
@@ -544,14 +564,16 @@ def save_turn(
     usage: dict | None,
     error: str | None,
     commit_sha: str | None = None,
+    base_commit_sha: str | None = None,
+    modified_tests: bool = False,
 ) -> None:
     conn = get_conn()
     try:
         conn.execute(
             """
             INSERT OR REPLACE INTO turns
-            (id, session_id, prompt, mode, model, status, response, events_json, active_specs_json, usage_json, error, commit_sha, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, session_id, prompt, mode, model, status, response, events_json, active_specs_json, usage_json, error, commit_sha, base_commit_sha, modified_tests, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 turn_id,
@@ -566,6 +588,8 @@ def save_turn(
                 json.dumps(usage) if usage else None,
                 error,
                 commit_sha,
+                base_commit_sha,
+                1 if modified_tests else 0,
                 _now(),
             ),
         )

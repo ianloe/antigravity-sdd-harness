@@ -32,6 +32,7 @@ class CheckCommand(BaseModel):
     name: str
     command: str
     timeout: int = 60
+    covers: list[str] = Field(default_factory=list)
 
 
 class SpecItem(BaseModel):

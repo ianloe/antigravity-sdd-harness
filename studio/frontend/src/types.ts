@@ -9,6 +9,7 @@ export interface CheckCommand {
   name: string;
   command: string;
   timeout: number;
+  covers?: string[];
 }
 
 export interface SpecItem {
@@ -100,6 +101,7 @@ export interface Turn {
   usage?: Record<string, number> | null;
   error?: string | null;
   commit_sha?: string | null;
+  modified_tests?: boolean;
   created_at: string;
 }
 
