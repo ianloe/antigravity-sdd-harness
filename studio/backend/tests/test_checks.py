@@ -14,7 +14,21 @@ def test_clean_env_has_no_credentials(monkeypatch):
     assert "GEMINI_API_KEY" not in env
 
 
-def test_unapproved_checks_stay_unverified(tmp_path: Path):
+def test_unapproved_checks_stay_unverified(monkeypatch, tmp_path: Path):
+    class FakeResp:
+        status_code = 200
+        def json(self):
+            return {"status": "passed", "returncode": 0, "output": "OK\n"}
+
+    class FakeClient:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def post(self, url, headers=None, json=None):
+            return FakeResp()
+
+    monkeypatch.setattr(checks.httpx, "AsyncClient", FakeClient)
+
     specs = [
         {
             "id": "s1",
@@ -40,7 +54,21 @@ def test_unapproved_checks_stay_unverified(tmp_path: Path):
     assert res3["requirements"][0]["status"] == "passed"
 
 
-def test_failed_check_and_repair_prompt(tmp_path: Path):
+def test_failed_check_and_repair_prompt(monkeypatch, tmp_path: Path):
+    class FakeResp:
+        status_code = 200
+        def json(self):
+            return {"status": "failed", "returncode": 1, "output": "FAIL_REASON\n"}
+
+    class FakeClient:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def post(self, url, headers=None, json=None):
+            return FakeResp()
+
+    monkeypatch.setattr(checks.httpx, "AsyncClient", FakeClient)
+
     specs = [
         {
             "id": "testing",
@@ -57,3 +85,31 @@ def test_failed_check_and_repair_prompt(tmp_path: Path):
     assert "testing" in prompt
     assert "TEST-1" in prompt
     assert "FAIL_REASON" in prompt
+
+
+def test_c1_checks_delegate_to_isolated_checker(monkeypatch, tmp_path: Path):
+    """C1: Checks must delegate to the remote checker service, never run locally in studio."""
+    assert hasattr(checks, "CHECKER_URL"), "checks.CHECKER_URL must be defined"
+
+    async def fail_if_called(*args, **kwargs):
+        raise AssertionError("Local subprocess execution inside studio is forbidden for C1")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", fail_if_called)
+
+    class FakeResp:
+        status_code = 200
+        def json(self):
+            return {"status": "passed", "returncode": 0, "output": "ok"}
+
+    class FakeClient:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def post(self, url, headers=None, json=None):
+            assert url.endswith("/run")
+            assert headers and "X-Checker-Token" in headers
+            return FakeResp()
+
+    monkeypatch.setattr(checks.httpx, "AsyncClient", FakeClient)
+    res = asyncio.run(checks.run_single_check(tmp_path, "s1", "c1", "echo OK", 10))
+    assert res["status"] == "passed"

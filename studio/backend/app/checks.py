@@ -1,7 +1,11 @@
-import asyncio
 import os
 from pathlib import Path
 from typing import Any
+
+import httpx
+
+CHECKER_URL = os.environ.get("CHECKER_URL", "http://checker:8091")
+CHECKER_TOKEN = os.environ.get("CHECKER_TOKEN", "")
 
 
 def clean_check_env() -> dict[str, str]:
@@ -21,37 +25,31 @@ async def run_single_check(
     command: str,
     timeout: int = 60,
 ) -> dict[str, Any]:
-    """Run an approved check command in workspace_dir without credentials."""
+    """Run an approved check command in the isolated checker container."""
     try:
-        proc = await asyncio.create_subprocess_shell(
-            command,
-            cwd=str(workspace_dir),
-            env=clean_check_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=max(1, timeout))
-            output = out.decode("utf-8", errors="replace")
-            passed = proc.returncode == 0
+        async with httpx.AsyncClient(timeout=max(10.0, float(timeout) + 15.0)) as client:
+            resp = await client.post(
+                f"{CHECKER_URL.rstrip('/')}/run",
+                headers={"X-Checker-Token": CHECKER_TOKEN},
+                json={"command": command, "timeout": timeout},
+            )
+            if resp.status_code != 200:
+                return {
+                    "spec_id": spec_id,
+                    "check_name": check_name,
+                    "command": command,
+                    "status": "failed",
+                    "returncode": -1,
+                    "output": f"Checker error {resp.status_code}",
+                }
+            data = resp.json()
             return {
                 "spec_id": spec_id,
                 "check_name": check_name,
                 "command": command,
-                "status": "passed" if passed else "failed",
-                "returncode": proc.returncode,
-                "output": output[-8000:],
-            }
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            return {
-                "spec_id": spec_id,
-                "check_name": check_name,
-                "command": command,
-                "status": "failed",
-                "returncode": -1,
-                "output": f"Check timed out after {timeout}s",
+                "status": data.get("status", "failed"),
+                "returncode": data.get("returncode", -1),
+                "output": data.get("output", ""),
             }
     except Exception as exc:
         return {

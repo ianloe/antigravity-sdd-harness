@@ -17,8 +17,14 @@ WORKDIR /app
 COPY backend/requirements.txt /app/requirements.txt
 RUN pip3 install --no-cache-dir --break-system-packages -r /app/requirements.txt
 
+RUN useradd -m -u 1000 -s /bin/bash studio \
+    && mkdir -p /app /data /generated_agents /workspace \
+    && chown -R studio:studio /app /data /generated_agents /workspace
+
 COPY backend/ /app/
 COPY --from=frontend-build /frontend/dist /app/static
+RUN chown -R studio:studio /app
 
+USER studio
 EXPOSE 8080
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
