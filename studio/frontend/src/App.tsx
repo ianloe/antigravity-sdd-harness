@@ -136,8 +136,8 @@ export function App() {
     }
   };
 
-  const handleLogout = () => {
-    api.setToken(null);
+  const handleLogout = async () => {
+    await api.logout();
     setAuthed(false);
   };
 

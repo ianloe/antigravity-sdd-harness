@@ -1,9 +1,10 @@
+import hashlib
 import json
 import logging
 import os
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .models import SPEC_ID_RE
@@ -34,7 +35,8 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS auth_tokens (
                 token TEXT PRIMARY KEY,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                expires_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS specs (
@@ -98,6 +100,12 @@ def init_db() -> None:
             """
         )
         conn.commit()
+        tcols = [r["name"] for r in conn.execute("PRAGMA table_info(auth_tokens)").fetchall()]
+        if "expires_at" not in tcols:
+            conn.execute("ALTER TABLE auth_tokens ADD COLUMN expires_at TEXT")
+            # Clear legacy unhashed/non-expiring tokens
+            conn.execute("DELETE FROM auth_tokens")
+            conn.commit()
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(turns)").fetchall()]
         if "commit_sha" not in cols:
             conn.execute("ALTER TABLE turns ADD COLUMN commit_sha TEXT")
@@ -292,12 +300,18 @@ def seed_library_specs(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def save_token(token: str) -> None:
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def save_token(token: str, ttl_seconds: int = 86400) -> None:
     conn = get_conn()
+    now = datetime.now(timezone.utc)
+    expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat()
     try:
         conn.execute(
-            "INSERT OR REPLACE INTO auth_tokens (token, created_at) VALUES (?, ?)",
-            (token, _now()),
+            "INSERT OR REPLACE INTO auth_tokens (token, created_at, expires_at) VALUES (?, ?, ?)",
+            (_hash_token(token), now.isoformat(), expires_at),
         )
         conn.commit()
     finally:
@@ -306,9 +320,29 @@ def save_token(token: str) -> None:
 
 def token_exists(token: str) -> bool:
     conn = get_conn()
+    token_hash = _hash_token(token)
     try:
-        row = conn.execute("SELECT 1 FROM auth_tokens WHERE token = ?", (token,)).fetchone()
-        return row is not None
+        row = conn.execute(
+            "SELECT expires_at FROM auth_tokens WHERE token = ?",
+            (token_hash,),
+        ).fetchone()
+        if row is None:
+            return False
+        exp = row["expires_at"]
+        if not exp or exp <= _now():
+            conn.execute("DELETE FROM auth_tokens WHERE token = ?", (token_hash,))
+            conn.commit()
+            return False
+        return True
+    finally:
+        conn.close()
+
+
+def delete_token(token: str) -> None:
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM auth_tokens WHERE token = ?", (_hash_token(token),))
+        conn.commit()
     finally:
         conn.close()
 

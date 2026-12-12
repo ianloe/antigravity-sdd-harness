@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
@@ -39,6 +39,7 @@ active_runs: dict[str, asyncio.Event] = {}
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    auth.validate_studio_password(auth.STUDIO_PASSWORD)
     auth.validate_secret_token("RUNNER_TOKEN", RUNNER_TOKEN)
     auth.validate_secret_token("CHECKER_TOKEN", os.environ.get("CHECKER_TOKEN", ""))
     db.init_db()
@@ -69,11 +70,27 @@ async def health() -> dict[str, Any]:
 
 
 @app.post("/api/auth/login")
-async def login(req: LoginRequest) -> dict[str, str]:
+async def login(req: LoginRequest, request: Request) -> dict[str, str]:
+    client_ip = request.client.host if request.client else "unknown"
+    retry_after = auth.check_login_rate_limit(client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed login attempts. Retry after {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
     if not auth.verify_password(req.password):
+        auth.record_login_failure(client_ip)
         raise HTTPException(status_code=401, detail="Invalid password")
+    auth.reset_login_failures(client_ip)
     token = auth.create_session_token()
     return {"token": token}
+
+
+@app.post("/api/auth/logout")
+async def logout(token: str = Depends(auth.require_auth)) -> dict[str, bool]:
+    auth.revoke_session_token(token)
+    return {"signed_out": True}
 
 
 @app.get("/api/auth/me", dependencies=[Depends(auth.require_auth)])

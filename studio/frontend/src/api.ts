@@ -49,6 +49,16 @@ export async function login(password: string): Promise<string> {
   return data.token;
 }
 
+export async function logout(): Promise<void> {
+  try {
+    await apiFetch("/api/auth/logout", { method: "POST" });
+  } catch {
+    // ignore network errors on sign-out
+  } finally {
+    setToken(null);
+  }
+}
+
 export async function checkAuth(): Promise<boolean> {
   if (!getToken()) return false;
   try {
