@@ -92,6 +92,7 @@ def init_db() -> None:
             conn.execute("ALTER TABLE turns ADD COLUMN commit_sha TEXT")
             conn.commit()
         seed_starter_specs(conn)
+        seed_library_specs(conn)
     finally:
         conn.close()
 
@@ -183,6 +184,36 @@ def seed_starter_specs(conn: sqlite3.Connection) -> None:
                 s["enabled"],
                 json.dumps(s["requirements"]),
                 json.dumps(s["checks"]),
+                now,
+            ),
+        )
+    conn.commit()
+
+
+def seed_library_specs(conn: sqlite3.Connection) -> None:
+    lib_path = Path(__file__).parent / "library_specs.json"
+    if not lib_path.exists():
+        return
+    items = json.loads(lib_path.read_text(encoding="utf-8"))
+    now = _now()
+    for s in items:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO specs
+            (id, title, version, description, mode, globs, priority, enabled, requirements_json, checks_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                s["id"],
+                s["title"],
+                s.get("version", "1.0.0"),
+                s.get("description", ""),
+                s.get("mode", "on_demand"),
+                s.get("globs", ""),
+                int(s.get("priority", 60)),
+                1 if s.get("enabled", False) else 0,
+                json.dumps(s.get("requirements", [])),
+                json.dumps(s.get("checks", [])),
                 now,
             ),
         )

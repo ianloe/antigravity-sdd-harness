@@ -35,7 +35,7 @@ Browser (127.0.0.1:8080)
 ```
 
 ### Three-Panel UI
-- **Specs (Left)**: Create, edit, duplicate, delete, search, toggle, and drag-and-drop import/export `.md` specs. Includes a bidirectional **Form ↔ Markdown** editor, priority ordering, token/byte budget warnings, and duplicate/conflict detection. Ships with `security-baseline`, `testing`, and `python-style` starters.
+- **Specs (Left)**: Create, edit, duplicate, delete, search, toggle, and drag-and-drop import/export `.md` specs. Includes a bidirectional **Form ↔ Markdown** editor, priority ordering, token/byte budget warnings, and duplicate/conflict detection. Ships with `security-baseline`, `testing`, and `python-style` enabled by default, plus all **116 SpecCraft library specs** from [sdd.ianloehome.net](https://sdd.ianloehome.net) (across Architecture, Engineering, Security, Design, Data, Quality, Operations, and AI & agents) pre-loaded in `on_demand` mode ready to toggle on.
 - **Prompt (Centre)**: Streaming chat with session history, active spec chips, model selector (`agy models`), **Plan first** (`--mode plan`) with one-click **Approve & Run Plan**, Stop/cancel, and interactive **Approve / Deny** cards for gated commands.
 - **Preview (Right)**:
   - **Activity**: Live timeline of steps, tool calls, command output, `stderr` soft-denials, and token usage.
