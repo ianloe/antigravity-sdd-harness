@@ -19,6 +19,12 @@ services:
     cap_add:
       - SETUID
       - SETGID
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run/agent:uid=1000,gid=1001,mode=0770
     networks:
       - agent_net
 
@@ -38,6 +44,12 @@ services:
     cap_add:
       - SETUID
       - SETGID
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run/checker:uid=1002,gid=1001,mode=0770
     mem_limit: 1g
     pids_limit: 128
     networks:
@@ -57,6 +69,11 @@ services:
       - preview_ctrl:/run/preview
     cap_drop:
       - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     mem_limit: 512m
     pids_limit: 64
     networks:
@@ -67,6 +84,13 @@ services:
       context: ./studio
       target: runtime
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     ports:
       - "127.0.0.1:${STUDIO_PORT:-8080}:8080"
     environment:
