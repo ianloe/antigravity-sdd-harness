@@ -90,16 +90,15 @@ Before every turn, Spec Studio regenerates `./generated_agents/` (mounted read-o
 
 - **Localhost-only ports**: Studio (`:8080`) and App Preview (`:8095`) bind strictly to `127.0.0.1`.
 - **Bearer token auth**: Uses `Authorization: Bearer <token>` in `sessionStorage` (no cookies), preventing the sandboxed preview iframe (`sandbox="allow-scripts allow-forms"`) from reusing your Studio session.
-- **No `--dangerously-skip-permissions`**: `agy` runs with explicit `permissions` (`deny`, `ask`, `allow`) and a `PreToolUse` hook (`pre_tool_hook.py`) that:
-  - Canonicalizes file/directory paths with `os.path.realpath` to block `..` traversal outside `/workspace`.
-  - Blocks `.gemini`, `/proc/`, `printenv`, `RUNNER_TOKEN`, `rm -rf`, `sudo`, and `git push`.
-  - Routes package installs and network commands (`pip`, `npm install`, `apt-get`, `curl`, `wget`) to Spec Studio's Approve/Deny cards.
+- **No `--dangerously-skip-permissions`**: `agy` runs with explicit `permissions` (`deny`, `ask`, `allow`) and a `PreToolUse` hook (`pre_tool_hook.py`) that denies unknown tools, restricts file tools to `/workspace`, auto-approves only a short arg-parsed allowlist (`pwd`, `ls`, `git status/diff/log`, `pytest`, `npm test`), and routes other commands to Spec Studio's Approve/Deny cards (failing closed to `deny` on errors). **Note**: `PreToolUse` is a convenience, not a security boundary—real containment comes from Docker user/container/network isolation and `--settings` `permissions.deny` (verified not overridden by `auto_approve`).
 - **Read-only `.agents` mount**: `./generated_agents` is mounted `:ro` at `/workspace/.agents`; the `agent` container cannot alter rules or hooks.
-- **Exact-text check approvals & privilege drop**: Check commands never run until approved by exact command text, run with credentials stripped, `studio.db` is `0600`, and `AppPreviewRunner` drops privileges to `nobody` (`setpriv --reuid=65534 --regid=65534`).
+- **Exact-text check approvals & container isolation**: Check commands never run until approved by exact command text, run in the isolated `checker` container (no secrets, no outbound network), `studio.db` is `0600` owned by `studio`, and `preview` runs in its own non-root container with read-only workspace access.
 
 ### Remaining Known Limitations
-- **Same-UID `agy` shell vs. `agy_home`**: `agy` and its shell commands run as UID `1000` (`agent`), which owns `/home/agent/.gemini`. Hook and permission rules mitigate direct reads, but `agy` should only be used on trusted workspaces.
-- **Same-container preview app network**: The preview app runs as `nobody` with a stripped environment and an opaque-origin sandboxed iframe, but shares the `studio` container's network namespace. Moving it to a separate network-isolated container is the next hardening step for untrusted code.
+- **Same-UID `agy` shell vs. `agy_home`**: `agy` and its shell commands run as UID `1000` (`agent`), which owns `/home/agent/.gemini`. Use a **dedicated, limited Google account** for `agy` in Spec Studio, and only run `agy` on trusted workspaces.
+- **Agent user separation & `GEMINI_API_KEY`**: The `runner` API runs as UID `1001` (`runner`) while `agy` runs as UID `1000` (`agent`), so agent code cannot read `RUNNER_TOKEN`, `/app/runner.py`, or decide approvals. `GEMINI_API_KEY` is passed to `agy` only when `modelProvider` is `"gemini"`.
+- **Agent outbound traffic**: In production, restrict `agent_net` egress at the host/firewall to Google OAuth/AI endpoints (`accounts.google.com`, `oauth2.googleapis.com`, `*.googleapis.com`) and required package registries.
+- **Preview outbound traffic**: `preview_net` is a Docker bridge for publishing `127.0.0.1:8095`, so `preview` retains outbound NAT access while having no route to `studio`, `agent`, or `checker`.
 
 ---
 

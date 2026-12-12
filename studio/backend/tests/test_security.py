@@ -44,3 +44,38 @@ def test_pre_tool_hook_blocks_traversal_and_secrets(tmp_path: Path):
 
     ok_cmd = _run_hook(hook, {"toolCall": {"name": "run_command", "args": {"CommandLine": "pytest -q"}}})
     assert ok_cmd["decision"] == "auto_approve"
+
+
+def test_h2_invert_hook_logic_and_fail_closed(tmp_path: Path):
+    """H2: Deny unknown tools, default-ASK for commands, strict arg allowlist, fail-closed on bad input."""
+    compiler.write_hooks_config(tmp_path)
+    hook = tmp_path / "pre_tool_hook.py"
+
+    # Unknown tool must be denied
+    unk = _run_hook(hook, {"toolCall": {"name": "totally_unknown_tool", "args": {}}})
+    assert unk["decision"] == "deny"
+
+    # Dangerous / sneaky commands must NEVER be auto-approved
+    for cmd in [
+        "rm -fr .",
+        "git -C . push",
+        "env",
+        "cat ~/.gemini/*",
+        "git status && rm -rf .",
+        "pytest $(whoami)",
+        "ls > out.txt",
+        "ls ~/.gemini/*",
+    ]:
+        r = _run_hook(hook, {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+        assert r["decision"] != "auto_approve", f"Command should NOT be auto-approved: {cmd}"
+
+    # Bad JSON input must fail closed with deny
+    bad = subprocess.run(
+        ["python3", str(hook)],
+        input="not-json",
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert bad.returncode == 0
+    assert json.loads(bad.stdout)["decision"] == "deny"

@@ -332,10 +332,30 @@ def write_hooks_config(generated_agents_dir: Path) -> None:
     hook_script = '''import json
 import os
 import re
+import shlex
 import sys
 import urllib.request
 
 WORKSPACE = "/workspace"
+SHELL_META_RE = re.compile(r"[|&;><`\\$*?\\[\\]~\\n\\r{}]")
+
+SAFE_FILE_TOOLS = {
+    "view_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "sed_file",
+    "list_dir",
+    "find_by_name",
+    "grep_search",
+    "read_file",
+    "write_file",
+    "edit_file",
+}
+
+def deny(reason: str) -> None:
+    print(json.dumps({"decision": "deny", "reason": reason}))
+    sys.exit(0)
 
 def is_in_workspace(raw_path: str) -> bool:
     if not raw_path:
@@ -346,40 +366,60 @@ def is_in_workspace(raw_path: str) -> bool:
     real = os.path.realpath(expanded)
     return real == WORKSPACE or real.startswith(WORKSPACE + "/")
 
-payload = json.load(sys.stdin)
-tool = payload.get("toolCall", {})
-name = tool.get("name", "")
-args = tool.get("args", {})
-cmd = str(args.get("CommandLine", ""))
+def is_safe_allowlisted_command(cmd: str) -> bool:
+    if not cmd or SHELL_META_RE.search(cmd):
+        return False
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    # Reject any token referencing .gemini, /proc, or .. traversal
+    for tok in tokens:
+        if ".gemini" in tok or "/proc/" in tok or ".." in tok.split("/"):
+            return False
+    head = tokens[0]
+    if head == "pwd" and len(tokens) == 1:
+        return True
+    if head == "ls":
+        return all(not t.startswith("/") or is_in_workspace(t) for t in tokens[1:])
+    if head == "git" and len(tokens) >= 2 and tokens[1] in ("status", "diff", "log"):
+        return True
+    if head == "pytest":
+        return True
+    if tokens[:3] == ["python3", "-m", "pytest"]:
+        return True
+    if tokens == ["npm", "test"]:
+        return True
+    return False
 
-# Enforce workspace containment for all file & directory tools (canonicalized via realpath)
-file_tools = {
-    "view_file",
-    "write_to_file",
-    "replace_file_content",
-    "multi_replace_file_content",
-    "sed_file",
-    "list_dir",
-    "find_by_name",
-    "grep_search",
-}
-if name in file_tools:
-    for key in ("Path", "TargetFile", "DirectoryPath", "SearchPath", "SearchDirectory"):
-        val = str(args.get(key) or "")
-        if val and not is_in_workspace(val):
-            print(json.dumps({"decision": "deny", "reason": f"Access outside /workspace denied: {val}"}))
-            sys.exit(0)
-    print(json.dumps({"decision": "allow"}))
-    sys.exit(0)
+def main() -> None:
+    payload = json.load(sys.stdin)
+    if not isinstance(payload, dict):
+        deny("Invalid hook payload")
+    tool = payload.get("toolCall", {})
+    if not isinstance(tool, dict):
+        deny("Invalid toolCall payload")
+    name = str(tool.get("name", ""))
+    args = tool.get("args", {})
+    if not isinstance(args, dict):
+        deny("Invalid toolCall args")
 
-if name == "run_command":
-    # Hard-deny destructive commands, credential paths (.gemini), and env/proc inspection
-    if re.search(r"(\\brm\\s+-rf\\b|\\bsudo\\b|\\bgit\\s+push\\b|\\.gemini|/proc/|\\bprintenv\\b|\\bRUNNER_TOKEN\\b)", cmd):
-        print(json.dumps({"decision": "deny", "reason": f"Blocked by Spec Studio safety policy: {cmd}"}))
+    if name in SAFE_FILE_TOOLS:
+        for key in ("Path", "TargetFile", "DirectoryPath", "SearchPath", "SearchDirectory", "path", "file_path"):
+            val = str(args.get(key) or "")
+            if val and not is_in_workspace(val):
+                deny(f"Access outside /workspace denied: {val}")
+        print(json.dumps({"decision": "allow"}))
         sys.exit(0)
 
-    # Require interactive approval in Spec Studio UI for package installs or network/stateful commands
-    if re.search(r"\\b(pip|pip3|npm\\s+install|apt-get|curl|wget)\\b", cmd):
+    if name == "run_command":
+        cmd = str(args.get("CommandLine", ""))
+        if is_safe_allowlisted_command(cmd):
+            print(json.dumps({"decision": "auto_approve", "reason": "Exact allowlisted workspace command"}))
+            sys.exit(0)
+
         hook_token = os.environ.get("SPEC_STUDIO_HOOK_TOKEN", "")
         req = urllib.request.Request(
             "http://127.0.0.1:8092/internal/hook-approval",
@@ -388,17 +428,21 @@ if name == "run_command":
         )
         try:
             with urllib.request.urlopen(req, timeout=125) as resp:
-                print(resp.read().decode())
+                data = json.loads(resp.read().decode())
+                if not isinstance(data, dict) or "decision" not in data:
+                    deny("Invalid approval response")
+                print(json.dumps(data))
                 sys.exit(0)
         except Exception as exc:
-            print(json.dumps({"decision": "deny", "reason": f"Approval bridge error: {exc}"}))
-            sys.exit(0)
+            deny(f"Approval required (bridge unavailable): {exc}")
 
-    # Safe workspace commands auto-approved
-    print(json.dumps({"decision": "auto_approve", "reason": "Safe workspace command"}))
-    sys.exit(0)
+    deny(f"Tool not on allowlist: {name}")
 
-print(json.dumps({"decision": "allow"}))
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        deny(f"Hook error (fail-closed): {exc}")
 '''
     (generated_agents_dir / "pre_tool_hook.py").write_text(hook_script, encoding="utf-8")
 
