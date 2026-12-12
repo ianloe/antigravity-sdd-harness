@@ -818,11 +818,11 @@ export function App() {
                       </div>
                     );
                   }
-                  if (evt.event === "stderr") {
+                  if (evt.event === "stderr" || evt.event === "git_error") {
                     return (
                       <div key={idx} className="timeline-item error">
-                        <strong>stderr (soft-denied / diagnostic)</strong>
-                        <pre className="code-block">{evt.line}</pre>
+                        <strong>{evt.event === "git_error" ? "Git Error" : "stderr (soft-denied / diagnostic)"}</strong>
+                        <pre className="code-block">{evt.line || (evt as unknown as { error?: string }).error}</pre>
                       </div>
                     );
                   }
@@ -890,6 +890,12 @@ export function App() {
                 )}
               </div>
               {revertMsg && <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>{revertMsg}</div>}
+              {turnDiff?.error && (
+                <div className="timeline-item error" style={{ marginBottom: 8 }}>
+                  <strong>Git Error</strong>
+                  <pre className="code-block">{turnDiff.error}</pre>
+                </div>
+              )}
               {!turnDiff || turnDiff.files.length === 0 ? (
                 <div className="muted">No workspace file changes recorded for the selected turn.</div>
               ) : (

@@ -365,7 +365,9 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
                 cancel_event=cancel_event,
             )
             new_cid = result.get("conversation_id") if AGENT_BACKEND_MODE == "live" else None
-            commit_sha = git_ops.commit_turn(WORKSPACE_DIR, turn_id, req.prompt)
+            commit_sha, git_err = git_ops.commit_turn(WORKSPACE_DIR, turn_id, req.prompt)
+            if git_err:
+                await queue.put({"event": "git_error", "error": git_err})
 
             # Run approved checks & up to 3 repair rounds on failure (skip in plan mode)
             if result.get("status") == "SUCCESS" and req.mode != "plan" and not cancel_event.is_set():
@@ -389,7 +391,10 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
                         cancel_event=cancel_event,
                     )
                     new_cid = result.get("conversation_id") if AGENT_BACKEND_MODE == "live" else None or new_cid
-                    commit_sha = git_ops.commit_turn(WORKSPACE_DIR, turn_id, f"repair r{round_num}: {req.prompt}") or commit_sha
+                    r_sha, r_err = git_ops.commit_turn(WORKSPACE_DIR, turn_id, f"repair r{round_num}: {req.prompt}")
+                    if r_err:
+                        await queue.put({"event": "git_error", "error": r_err})
+                    commit_sha = r_sha or commit_sha
                     eval_res = await checks.evaluate_active_checks(
                         WORKSPACE_DIR, all_specs, db.get_approved_checks()
                     )

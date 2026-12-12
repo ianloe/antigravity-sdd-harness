@@ -107,6 +107,7 @@ export interface TurnDiff {
   commit_sha: string | null;
   files: Array<{ status: string; path: string }>;
   diff: string;
+  error?: string | null;
 }
 
 export interface CheckEval {

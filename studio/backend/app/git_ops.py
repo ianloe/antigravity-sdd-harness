@@ -1,74 +1,130 @@
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
 
-def _run_git(workspace_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _get_git_dir() -> Path:
+    return Path(os.environ.get("STUDIO_GIT_DIR", "/data/workspace.git"))
+
+
+def _clean_git_env() -> dict[str, str]:
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+        "HOME": "/tmp",
+        "LANG": "C.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM": "0",
+        "GIT_EXTERNAL_DIFF": "",
+    }
+
+
+def _run_git(workspace_dir: Path, *args: str, use_work_tree: bool = True) -> subprocess.CompletedProcess[str]:
+    git_dir = _get_git_dir()
+    cmd = [
+        "git",
+        f"--git-dir={git_dir}",
+    ]
+    if use_work_tree:
+        cmd.append(f"--work-tree={workspace_dir}")
+    cmd.extend([
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "core.fsmonitor=false",
+        "-c", "safe.directory=*",
+        "-c", "diff.external=",
+        *args,
+    ])
     return subprocess.run(
-        ["git", *args],
+        cmd,
         cwd=str(workspace_dir),
+        env=_clean_git_env(),
         capture_output=True,
         text=True,
         timeout=20,
     )
 
 
-def ensure_git_repo(workspace_dir: Path) -> None:
+def ensure_git_repo(workspace_dir: Path) -> str | None:
     workspace_dir.mkdir(parents=True, exist_ok=True)
-    if not (workspace_dir / ".git").exists():
-        _run_git(workspace_dir, "init")
-        _run_git(workspace_dir, "config", "user.name", "Spec Studio")
-        _run_git(workspace_dir, "config", "user.email", "spec-studio@local")
+    git_dir = _get_git_dir()
+    git_dir.parent.mkdir(parents=True, exist_ok=True)
 
-    gitignore = workspace_dir / ".gitignore"
-    if not gitignore.exists():
-        gitignore.write_text(".agents/\n.DS_Store\n", encoding="utf-8")
-    else:
-        content = gitignore.read_text(encoding="utf-8")
-        additions = [p for p in (".agents/", ".DS_Store") if p not in content]
-        if additions:
-            with gitignore.open("a", encoding="utf-8") as f:
-                f.write("\n" + "\n".join(additions) + "\n")
+    if not (git_dir / "HEAD").exists():
+        res = _run_git(workspace_dir, "init", use_work_tree=False)
+        if res.returncode != 0:
+            return (res.stderr or res.stdout).strip()
+        _run_git(workspace_dir, "config", "user.name", "Spec Studio", use_work_tree=False)
+        _run_git(workspace_dir, "config", "user.email", "spec-studio@local", use_work_tree=False)
+        _run_git(workspace_dir, "config", "core.bare", "false", use_work_tree=False)
+        _run_git(workspace_dir, "config", "core.worktree", str(workspace_dir), use_work_tree=False)
+        _run_git(workspace_dir, "config", "core.hooksPath", "/dev/null", use_work_tree=False)
+        _run_git(workspace_dir, "config", "core.fsmonitor", "false", use_work_tree=False)
+
+    info_dir = git_dir / "info"
+    info_dir.mkdir(parents=True, exist_ok=True)
+    (info_dir / "exclude").write_text(".agents/\n.DS_Store\n.git/\n.git\n", encoding="utf-8")
+    (info_dir / "attributes").write_text("* -filter -diff\n", encoding="utf-8")
 
     head = _run_git(workspace_dir, "rev-parse", "--verify", "HEAD")
     if head.returncode != 0:
-        _run_git(workspace_dir, "add", "-A")
-        _run_git(workspace_dir, "commit", "--allow-empty", "-m", "Initial workspace commit")
+        res = _run_git(workspace_dir, "commit", "--allow-empty", "-m", "Initial workspace commit")
+        if res.returncode != 0:
+            return (res.stderr or res.stdout).strip()
+    return None
 
 
-def commit_turn(workspace_dir: Path, turn_id: str, prompt: str) -> str | None:
-    ensure_git_repo(workspace_dir)
-    _run_git(workspace_dir, "add", "-A")
+def commit_turn(workspace_dir: Path, turn_id: str, prompt: str) -> tuple[str | None, str | None]:
+    init_err = ensure_git_repo(workspace_dir)
+    if init_err:
+        return None, init_err
+    add_res = _run_git(workspace_dir, "add", "-A")
+    if add_res.returncode != 0:
+        return None, (add_res.stderr or add_res.stdout).strip()
     status = _run_git(workspace_dir, "status", "--porcelain")
+    if status.returncode != 0:
+        return None, (status.stderr or status.stdout).strip()
     if not status.stdout.strip():
-        return None
+        return None, None
     short_prompt = " ".join(prompt.strip().split())[:60]
     msg = f"Turn {turn_id[:8]}: {short_prompt}"
     res = _run_git(workspace_dir, "commit", "-m", msg)
     if res.returncode != 0:
-        return None
+        return None, (res.stderr or res.stdout).strip()
     sha = _run_git(workspace_dir, "rev-parse", "HEAD")
-    return sha.stdout.strip() if sha.returncode == 0 else None
+    if sha.returncode != 0:
+        return None, (sha.stderr or sha.stdout).strip()
+    return sha.stdout.strip(), None
 
 
 def get_turn_diff(workspace_dir: Path, commit_sha: str | None) -> dict[str, Any]:
-    ensure_git_repo(workspace_dir)
+    init_err = ensure_git_repo(workspace_dir)
+    if init_err:
+        return {"commit_sha": commit_sha, "files": [], "diff": "", "error": init_err}
     if not commit_sha:
-        return {"commit_sha": None, "files": [], "diff": ""}
+        return {"commit_sha": None, "files": [], "diff": "", "error": None}
 
     stat = _run_git(workspace_dir, "diff-tree", "--no-commit-id", "--name-status", "-r", commit_sha)
+    if stat.returncode != 0:
+        return {"commit_sha": commit_sha, "files": [], "diff": "", "error": (stat.stderr or stat.stdout).strip()}
+
     files = []
     for line in stat.stdout.splitlines():
         parts = line.split("\t", 1)
         if len(parts) == 2:
             files.append({"status": parts[0].strip(), "path": parts[1].strip()})
 
-    diff = _run_git(workspace_dir, "show", "--format=", "--patch", commit_sha)
-    return {"commit_sha": commit_sha, "files": files, "diff": diff.stdout}
+    diff = _run_git(workspace_dir, "show", "--no-ext-diff", "--format=", "--patch", commit_sha)
+    if diff.returncode != 0:
+        return {"commit_sha": commit_sha, "files": files, "diff": "", "error": (diff.stderr or diff.stdout).strip()}
+    return {"commit_sha": commit_sha, "files": files, "diff": diff.stdout, "error": None}
 
 
 def revert_turn(workspace_dir: Path, commit_sha: str) -> dict[str, Any]:
-    ensure_git_repo(workspace_dir)
+    init_err = ensure_git_repo(workspace_dir)
+    if init_err:
+        return {"reverted": False, "error": init_err}
     res = _run_git(workspace_dir, "revert", "--no-edit", commit_sha)
     if res.returncode != 0:
         _run_git(workspace_dir, "revert", "--abort")
