@@ -273,6 +273,12 @@ def analyze_specs(specs: list[dict[str, Any]]) -> dict[str, Any]:
             warnings.append(f"Duplicate requirement ID '{rid}' across specs: {', '.join(spec_ids)}.")
 
     # Simple conflict heuristic: same requirement text subject with MUST vs MUST NOT across enabled specs
+    stopwords = {
+        "must", "should", "shall", "each", "with", "from", "that", "this", "have",
+        "into", "only", "when", "used", "using", "never", "always", "every", "none",
+        "more", "than", "over", "same", "also", "other", "such", "both", "will",
+        "allow", "allowed", "list", "system", "state", "without", "before", "after",
+    }
     enabled_reqs: list[tuple[str, str, str, str]] = []
     for spec in specs:
         if not spec.get("enabled"):
@@ -286,8 +292,8 @@ def analyze_specs(specs: list[dict[str, Any]]) -> dict[str, Any]:
             if s1 == s2:
                 continue
             if {l1, l2} == {"MUST", "MUST NOT"}:
-                w1 = {w for w in re.findall(r"[a-z]{4,}", t1)}
-                w2 = {w for w in re.findall(r"[a-z]{4,}", t2)}
+                w1 = {w for w in re.findall(r"[a-z]{4,}", t1) if w not in stopwords}
+                w2 = {w for w in re.findall(r"[a-z]{4,}", t2) if w not in stopwords}
                 overlap = w1 & w2
                 if len(overlap) >= 3:
                     warnings.append(
