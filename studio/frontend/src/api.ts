@@ -153,10 +153,13 @@ export async function exportSpecMarkdown(specId: string): Promise<string> {
   return await res.text();
 }
 
-export async function importSpecs(files: Array<{ filename: string; content: string }>): Promise<{ specs: SpecItem[]; analysis: SpecAnalysis }> {
+export async function importSpecs(
+  files: Array<{ filename: string; content: string }>,
+  confirmOverwrite = false,
+): Promise<{ specs: SpecItem[]; analysis: SpecAnalysis }> {
   return apiFetch("/api/specs/import", {
     method: "POST",
-    body: JSON.stringify({ files }),
+    body: JSON.stringify({ files, confirm_overwrite: confirmOverwrite }),
   });
 }
 

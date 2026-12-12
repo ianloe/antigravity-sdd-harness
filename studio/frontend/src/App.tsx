@@ -188,9 +188,20 @@ export function App() {
       }
     }
     if (files.length === 0) return;
-    const res = await api.importSpecs(files);
-    setSpecs(res.specs);
-    setSpecAnalysis(res.analysis);
+    try {
+      const res = await api.importSpecs(files);
+      setSpecs(res.specs);
+      setSpecAnalysis(res.analysis);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("overwrite existing specs") && window.confirm(`${msg}\n\nProceed with overwrite?`)) {
+        const res = await api.importSpecs(files, true);
+        setSpecs(res.specs);
+        setSpecAnalysis(res.analysis);
+      } else {
+        throw err;
+      }
+    }
   };
 
   const handleNewSession = async () => {

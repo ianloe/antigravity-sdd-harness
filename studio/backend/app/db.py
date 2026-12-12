@@ -1,10 +1,14 @@
 import json
+import logging
 import os
 import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .models import SPEC_ID_RE
+
+logger = logging.getLogger(__name__)
 DB_PATH = os.environ.get("DB_PATH", "/data/studio.db")
 
 
@@ -84,6 +88,13 @@ def init_db() -> None:
                 approved_at TEXT NOT NULL,
                 PRIMARY KEY (spec_id, check_name)
             );
+
+            CREATE TABLE IF NOT EXISTS quarantined_specs (
+                id TEXT NOT NULL,
+                raw_json TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                quarantined_at TEXT NOT NULL
+            );
             """
         )
         conn.commit()
@@ -91,8 +102,53 @@ def init_db() -> None:
         if "commit_sha" not in cols:
             conn.execute("ALTER TABLE turns ADD COLUMN commit_sha TEXT")
             conn.commit()
+        quarantine_invalid_specs(conn)
         seed_starter_specs(conn)
         seed_library_specs(conn)
+    finally:
+        conn.close()
+
+
+def quarantine_invalid_specs(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute("SELECT * FROM specs").fetchall()
+    quarantined: list[dict] = []
+    for r in rows:
+        reasons: list[str] = []
+        sid = r["id"]
+        if not isinstance(sid, str) or not SPEC_ID_RE.match(sid):
+            reasons.append("invalid spec id")
+        for field in ("title", "description", "globs"):
+            val = r[field] or ""
+            if "\n" in val or "\r" in val:
+                reasons.append(f"newline in {field}")
+        try:
+            json.loads(r["requirements_json"])
+            json.loads(r["checks_json"])
+        except Exception:
+            reasons.append("invalid JSON payload")
+        if reasons:
+            reason = "; ".join(reasons)
+            raw = json.dumps({k: r[k] for k in r.keys()})
+            now = _now()
+            conn.execute(
+                "INSERT INTO quarantined_specs (id, raw_json, reason, quarantined_at) VALUES (?, ?, ?, ?)",
+                (str(sid), raw, reason, now),
+            )
+            conn.execute("DELETE FROM specs WHERE id = ?", (sid,))
+            logger.warning("Quarantined invalid spec %r: %s", sid, reason)
+            quarantined.append({"id": str(sid), "reason": reason, "quarantined_at": now})
+    if quarantined:
+        conn.commit()
+    return quarantined
+
+
+def list_quarantined_specs() -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT id, reason, quarantined_at FROM quarantined_specs ORDER BY quarantined_at DESC"
+        ).fetchall()
+        return [{"id": r["id"], "reason": r["reason"], "quarantined_at": r["quarantined_at"]} for r in rows]
     finally:
         conn.close()
 

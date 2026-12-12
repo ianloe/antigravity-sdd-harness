@@ -10,12 +10,12 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from . import auth, checks, compiler, db, git_ops
 from .agent_client import AgentBackend, FakeBackend, LiveAgentBackend
 from .app_runner import AppPreviewRunner
-from .models import ApprovalDecisionRequest, CreateSessionRequest, LoginRequest, PromptRequest, SpecItem
+from .models import ApprovalDecisionRequest, CreateSessionRequest, LoginRequest, PromptRequest, SpecItem, validate_spec_id
 
 RUNNER_URL = os.environ.get("RUNNER_URL", "http://agent:8090")
 RUNNER_TOKEN = os.environ.get("RUNNER_TOKEN", "")
@@ -139,6 +139,7 @@ class ImportFile(BaseModel):
 
 class ImportSpecsRequest(BaseModel):
     files: list[ImportFile]
+    confirm_overwrite: bool = False
 
 
 class MarkdownPayload(BaseModel):
@@ -146,14 +147,34 @@ class MarkdownPayload(BaseModel):
     fallback_id: str = "spec"
 
 
+def _ensure_no_active_turn() -> None:
+    if active_runs:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot modify specs or regenerate rules while a turn is running.",
+        )
+
+
+def _validate_path_spec_id(spec_id: str) -> str:
+    try:
+        return validate_spec_id(spec_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.get("/api/specs", dependencies=[Depends(auth.require_auth)])
 async def get_specs() -> dict[str, Any]:
     specs = db.list_specs()
-    return {"specs": specs, "analysis": compiler.analyze_specs(specs)}
+    return {
+        "specs": specs,
+        "analysis": compiler.analyze_specs(specs),
+        "quarantined": db.list_quarantined_specs(),
+    }
 
 
 @app.post("/api/specs", dependencies=[Depends(auth.require_auth)])
 async def save_spec(spec: SpecItem) -> dict[str, Any]:
+    _ensure_no_active_turn()
     saved = db.upsert_spec(spec.model_dump())
     specs = db.list_specs()
     compiler.write_compiled_rules(specs, GENERATED_AGENTS_DIR)
@@ -162,6 +183,8 @@ async def save_spec(spec: SpecItem) -> dict[str, Any]:
 
 @app.delete("/api/specs/{spec_id}", dependencies=[Depends(auth.require_auth)])
 async def remove_spec(spec_id: str) -> dict[str, Any]:
+    _validate_path_spec_id(spec_id)
+    _ensure_no_active_turn()
     if not db.delete_spec(spec_id):
         raise HTTPException(status_code=404, detail="Spec not found")
     specs = db.list_specs()
@@ -171,6 +194,7 @@ async def remove_spec(spec_id: str) -> dict[str, Any]:
 
 @app.post("/api/specs/{spec_id}/duplicate", dependencies=[Depends(auth.require_auth)])
 async def duplicate_spec(spec_id: str) -> dict[str, Any]:
+    _validate_path_spec_id(spec_id)
     src = db.get_spec(spec_id)
     if not src:
         raise HTTPException(status_code=404, detail="Spec not found")
@@ -188,6 +212,7 @@ async def duplicate_spec(spec_id: str) -> dict[str, Any]:
 
 @app.get("/api/specs/{spec_id}/export", dependencies=[Depends(auth.require_auth)])
 async def export_spec(spec_id: str) -> PlainTextResponse:
+    _validate_path_spec_id(spec_id)
     spec = db.get_spec(spec_id)
     if not spec:
         raise HTTPException(status_code=404, detail="Spec not found")
@@ -200,12 +225,26 @@ async def export_spec(spec_id: str) -> PlainTextResponse:
 
 @app.post("/api/specs/import", dependencies=[Depends(auth.require_auth)])
 async def import_specs(req: ImportSpecsRequest) -> dict[str, Any]:
-    imported = []
+    _ensure_no_active_turn()
+    parsed_items: list[dict[str, Any]] = []
     for item in req.files:
         stem = Path(item.filename).stem
-        parsed = compiler.markdown_to_spec(item.content, fallback_id=stem)
-        saved = db.upsert_spec(parsed)
-        imported.append(saved)
+        raw = compiler.markdown_to_spec(item.content, fallback_id=stem)
+        try:
+            validated = SpecItem(**raw)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=json.loads(exc.json())) from exc
+        parsed_items.append(validated.model_dump())
+
+    existing_ids = {s["id"] for s in db.list_specs()}
+    conflicts = [p["id"] for p in parsed_items if p["id"] in existing_ids]
+    if conflicts and not req.confirm_overwrite:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Import would overwrite existing specs: {', '.join(conflicts)}. Confirm overwrite to proceed.",
+        )
+
+    imported = [db.upsert_spec(p) for p in parsed_items]
     specs = db.list_specs()
     compiler.write_compiled_rules(specs, GENERATED_AGENTS_DIR)
     return {"imported": imported, "specs": specs, "analysis": compiler.analyze_specs(specs)}
@@ -218,11 +257,18 @@ async def spec_to_md(spec: SpecItem) -> dict[str, str]:
 
 @app.post("/api/specs/from-markdown", dependencies=[Depends(auth.require_auth)])
 async def md_to_spec(payload: MarkdownPayload) -> dict[str, Any]:
-    return {"spec": compiler.markdown_to_spec(payload.markdown, fallback_id=payload.fallback_id)}
+    raw = compiler.markdown_to_spec(payload.markdown, fallback_id=payload.fallback_id)
+    try:
+        validated = SpecItem(**raw)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+    return {"spec": validated.model_dump()}
 
 
 @app.post("/api/specs/{spec_id}/toggle", dependencies=[Depends(auth.require_auth)])
 async def toggle_spec(spec_id: str, enabled: bool) -> dict[str, Any]:
+    _validate_path_spec_id(spec_id)
+    _ensure_no_active_turn()
     spec = db.toggle_spec(spec_id, enabled)
     if not spec:
         raise HTTPException(status_code=404, detail="Spec not found")

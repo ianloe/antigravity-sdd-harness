@@ -1,7 +1,12 @@
+import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from .models import SPEC_ID_RE
 
 MAX_RULE_BYTES = 24_000
 ALWAYS_ON_TOKEN_WARN = 16_000
@@ -100,7 +105,10 @@ def markdown_to_spec(md_text: str, fallback_id: str = "imported-spec") -> dict[s
         m = re.search(r"^#\s+(.+)$", body, re.MULTILINE)
         title = m.group(1).strip() if m else fallback_id
 
-    spec_id = re.sub(r"[^a-zA-Z0-9_-]+", "-", meta.get("id") or fallback_id).strip("-").lower() or "spec"
+    if meta.get("id"):
+        spec_id = meta["id"].strip()
+    else:
+        spec_id = re.sub(r"[^a-zA-Z0-9_-]+", "-", fallback_id).strip("-").lower() or "spec"
     raw_mode = meta.get("mode") or meta.get("trigger") or "always"
     mode = TRIGGER_TO_MODE.get(raw_mode, "always")
     try:
@@ -299,27 +307,36 @@ def analyze_specs(specs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def write_compiled_rules(specs: list[dict[str, Any]], generated_agents_dir: Path) -> list[str]:
-    """Regenerate .agents/rules/ cleanly from active specs, removing stale spec-*.md files."""
+    """Regenerate .agents/rules/ atomically from active specs, keeping the mounted dir in place."""
+    generated_agents_dir.mkdir(parents=True, exist_ok=True)
     rules_dir = generated_agents_dir / "rules"
     rules_dir.mkdir(parents=True, exist_ok=True)
 
-    # Remove old generated rule files
-    for existing in rules_dir.glob("*.md"):
-        existing.unlink()
+    staging_dir = Path(tempfile.mkdtemp(prefix=".rules_tmp_", dir=str(generated_agents_dir)))
+    try:
+        written: list[str] = []
+        house_name = "00-house-rule.md"
+        (staging_dir / house_name).write_text(house_rule_markdown(), encoding="utf-8")
+        written.append(house_name)
 
-    written: list[str] = []
-    house_path = rules_dir / "00-house-rule.md"
-    house_path.write_text(house_rule_markdown(), encoding="utf-8")
-    written.append(house_path.name)
+        enabled_specs = sorted(
+            [s for s in specs if s.get("enabled") and SPEC_ID_RE.match(str(s.get("id", "")))],
+            key=lambda s: (-int(s.get("priority", 100)), s["id"]),
+        )
+        for spec in enabled_specs:
+            filename = f"spec-{spec['id']}.md"
+            (staging_dir / filename).write_text(compile_rule_markdown(spec), encoding="utf-8")
+            written.append(filename)
 
-    enabled_specs = sorted(
-        [s for s in specs if s.get("enabled")],
-        key=lambda s: (-int(s.get("priority", 100)), s["id"]),
-    )
-    for spec in enabled_specs:
-        filename = f"spec-{spec['id']}.md"
-        (rules_dir / filename).write_text(compile_rule_markdown(spec), encoding="utf-8")
-        written.append(filename)
+        # Atomically replace each file inside rules_dir, then remove stale .md files
+        target_names = set(written)
+        for name in written:
+            os.replace(staging_dir / name, rules_dir / name)
+        for existing in rules_dir.glob("*.md"):
+            if existing.name not in target_names:
+                existing.unlink()
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
 
     write_hooks_config(generated_agents_dir)
     return written

@@ -1,5 +1,20 @@
+import re
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+SPEC_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def validate_spec_id(value: str) -> str:
+    if not isinstance(value, str) or not SPEC_ID_RE.match(value):
+        raise ValueError("Spec id must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+    return value
+
+
+def reject_newlines(value: str, field_name: str) -> str:
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"{field_name} must not contain newlines")
+    return value
 
 
 class LoginRequest(BaseModel):
@@ -30,6 +45,16 @@ class SpecItem(BaseModel):
     enabled: bool = True
     requirements: list[Requirement] = Field(default_factory=list)
     checks: list[CheckCommand] = Field(default_factory=list)
+
+    @field_validator("id")
+    @classmethod
+    def _check_id(cls, v: str) -> str:
+        return validate_spec_id(v)
+
+    @field_validator("title", "description", "globs")
+    @classmethod
+    def _check_no_newlines(cls, v: str, info) -> str:
+        return reject_newlines(v, info.field_name)
 
 
 class CreateSessionRequest(BaseModel):
