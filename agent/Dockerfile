@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git python3 python3-pip python3-venv bash jq \
@@ -32,8 +32,8 @@ RUN useradd -m -u 1000 -s /bin/bash agent \
     && chmod 0770 /run/agent
 
 WORKDIR /app
-COPY requirements.txt /app/requirements.txt
-RUN pip3 install --no-cache-dir --break-system-packages -r /app/requirements.txt
+COPY requirements.lock /app/requirements.lock
+RUN pip3 install --no-cache-dir --break-system-packages --require-hashes -r /app/requirements.lock
 
 COPY runner.py agy_worker.py entrypoint.py /app/
 RUN chown -R runner:runner /app \

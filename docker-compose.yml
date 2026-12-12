@@ -65,6 +65,7 @@ services:
   studio:
     build:
       context: ./studio
+      target: runtime
     restart: unless-stopped
     ports:
       - "127.0.0.1:${STUDIO_PORT:-8080}:8080"

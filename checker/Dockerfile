@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates python3 python3-pip python3-pytest nodejs npm \
@@ -10,8 +10,8 @@ RUN groupadd -g 1001 checker-svc \
     && useradd -u 1002 -g 1002 -M -s /usr/sbin/nologin checker-exec
 
 WORKDIR /app
-COPY requirements.txt /app/requirements.txt
-RUN pip3 install --no-cache-dir --break-system-packages -r /app/requirements.txt
+COPY requirements.lock /app/requirements.lock
+RUN pip3 install --no-cache-dir --break-system-packages --require-hashes -r /app/requirements.lock
 
 COPY worker.py server.py entrypoint.py /app/
 RUN mkdir -p /run/checker /workspace \
