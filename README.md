@@ -6,32 +6,37 @@ A single-user web GUI and Dockerized execution harness for **spec-driven develop
 
 Attach multiple Markdown specs as standing instructions, prompt the agent through a three-panel web UI, watch tool calls and diffs stream live, gate sensitive commands with interactive approval cards, and automatically verify and repair code against your specs.
 
+### Why It's Hardened by Design
+Spec Studio assumes the AI agent and any code it writes are **untrusted**:
+- **4-Container Privilege Separation**: `studio` (control plane), `agent` (`agy` CLI), `checker` (isolated test runner on an `internal: true` network with no secrets), and `preview` (non-root `:ro` static/app server) run in separate containers.
+- **Least-Privilege Linux Hardening**: Every service runs with `cap_drop: [ALL]`, `no-new-privileges:true`, and `read_only: true` root filesystems; `agent` and `checker` drop to unprivileged execution UIDs (`1000` / `1002`) so agent/check code cannot read service tokens or `/proc/1/environ`.
+- **Tamper-Proof Rules & Steering Guard**: `.agents/` is mounted read-only into `agent`, git history lives in a private `--git-dir` with hooks/filters disabled, and any new/modified `AGENTS.md`, `GEMINI.md`, or nested `.agents/` file holds the next turn until you review the diff.
+- **Zero-Trust Verification & Auth**: Check commands require exact-text approval and explicit `covers: [REQ-ID]` mapping (uncovered requirements stay `unverified`). Login enforces strong passwords, per-IP exponential backoff, SHA-256 hashed expiring tokens, CSP/security headers, and `TrustedHostMiddleware`.
+- **Reproducible & Audited Supply Chain**: Digest-pinned `debian:bookworm-slim` base images, `npm ci` + `package-lock.json`, `--require-hashes` Python lockfiles, `pytest` excluded from production images, and **0 known vulnerabilities** in `pip-audit` and `npm audit`.
+
 ---
 
 ## Architecture
 
 ```text
 Browser (127.0.0.1:8080)
-   │  Bearer token (sessionStorage, no cookies)
+   │  Bearer token (sessionStorage, no cookies) + CSP + TrustedHost
    ▼
-┌───────────────────────────────────────────────────────────┐
-│ studio container (FastAPI + React/Vite + SQLite)          │
-│  • Owns specs, sessions, turns, check approvals           │
-│  • Compiles active specs -> generated_agents/rules/*.md   │
-│  • Generates PreToolUse hook -> generated_agents/         │
-│  • Git per-turn commits, diffs, revert, check runner      │
-│  • App preview runner (127.0.0.1:8095, setpriv nobody)    │
-└─────────────────────────┬─────────────────────────────────┘
-                          │ Internal Docker network (:8090)
-                          │ X-Runner-Token + NDJSON stream
-                          ▼
-┌───────────────────────────────────────────────────────────┐
-│ agent container (non-root `agent`, pinned agy 1.5.29)     │
-│  • Mounts ./workspace:/workspace:rw                       │
-│  • Mounts ./generated_agents:/workspace/.agents:ro (RO!)  │
-│  • Named volume agy_home:/home/agent/.gemini              │
-│  • Runs `agy -p ... --output-format stream-json`          │
-└───────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│ studio (UID 1000, read_only, cap_drop=ALL)                           │
+│  • FastAPI + React/Vite + SQLite (hashed/expiring tokens)            │
+│  • Atomic .agents/rules/*.md compiler + steering-file diff guard     │
+│  • Private --git-dir (hooks/filters disabled), full-range revert     │
+└───────┬──────────────────────────┬───────────────────────┬───────────┘
+        │ :8090 (X-Runner-Token)   │ :8091 (internal net)  │ Unix sock
+        ▼                          ▼                       ▼
+┌───────────────────┐    ┌──────────────────┐    ┌──────────────────┐
+│ agent (agy 1.5.29)│    │ checker          │    │ preview          │
+│ • runner UID 1001 │    │ • svc UID 1001   │    │ • UID 1002       │
+│ • agy    UID 1000 │    │ • exec UID 1002  │    │ • ./workspace:ro │
+│ • .agents:ro      │    │ • no secrets     │    │ • 127.0.0.1:8095 │
+│ • loop-only hook  │    │ • no outbound    │    │ • Host/dot guard │
+└───────────────────┘    └──────────────────┘    └──────────────────┘
 ```
 
 ### Three-Panel UI
