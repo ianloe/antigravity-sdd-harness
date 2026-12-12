@@ -88,25 +88,28 @@ Before every turn, Spec Studio regenerates `./generated_agents/` (mounted read-o
 
 ## Security Model & Known Limitations
 
-- **Localhost-only ports**: Studio (`:8080`) and App Preview (`:8095`) bind strictly to `127.0.0.1`.
-- **Bearer token auth**: Uses `Authorization: Bearer <token>` in `sessionStorage` (no cookies), preventing the sandboxed preview iframe (`sandbox="allow-scripts allow-forms"`) from reusing your Studio session.
-- **No `--dangerously-skip-permissions`**: `agy` runs with explicit `permissions` (`deny`, `ask`, `allow`) and a `PreToolUse` hook (`pre_tool_hook.py`) that denies unknown tools, restricts file tools to `/workspace`, auto-approves only a short arg-parsed allowlist (`pwd`, `ls`, `git status/diff/log`, `pytest`, `npm test`), and routes other commands to Spec Studio's Approve/Deny cards (failing closed to `deny` on errors). **Note**: `PreToolUse` is a convenience, not a security boundary—real containment comes from Docker user/container/network isolation and `--settings` `permissions.deny` (verified not overridden by `auto_approve`).
-- **Read-only `.agents` mount**: `./generated_agents` is mounted `:ro` at `/workspace/.agents`; the `agent` container cannot alter rules or hooks.
-- **Exact-text check approvals & container isolation**: Check commands never run until approved by exact command text, run in the isolated `checker` container (no secrets, no outbound network), `studio.db` is `0600` owned by `studio`, and `preview` runs in its own non-root container with read-only workspace access.
+- **Localhost-only ports & host validation**: Studio (`:8080`) and App Preview (`:8095`) bind strictly to `127.0.0.1`, with `TrustedHostMiddleware` (`localhost`, `127.0.0.1`, `studio`) and `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Permissions-Policy` headers on Studio.
+- **Hardened authentication**: Studio refuses to start with missing, weak, or example `STUDIO_PASSWORD` / `RUNNER_TOKEN` / `CHECKER_TOKEN` values. Login is rate-limited per IP with exponential backoff (`429`), session tokens are stored only as SHA-256 hashes with expiry (`24h` default), `POST /api/auth/logout` revokes active tokens, and the UI uses `Authorization: Bearer <token>` in `sessionStorage` (no cookies).
+- **Container & privilege isolation**: All four services (`studio`, `agent`, `checker`, `preview`) run with `cap_drop: [ALL]` (retaining only `SETUID`/`SETGID` on `agent` and `checker` to drop privileges), `no-new-privileges:true`, and `read_only: true` root filesystems with `tmpfs` for `/tmp` and runtime sockets. Base images are pinned by digest, frontend builds use `npm ci` + `package-lock.json`, Python dependencies use `--require-hashes`, and `pytest` is excluded from the production `runtime` image.
+- **No `--dangerously-skip-permissions`**: `agy` runs with explicit `permissions` (`deny`, `ask`, `allow`) and a `PreToolUse` hook (`pre_tool_hook.py`) that logs tool names/arg keys, denies unlisted tools and writes to `AGENTS.md`/`GEMINI.md`/`.agents`, restricts verified file tools to `/workspace`, auto-approves only a short arg-parsed allowlist, and fails closed to `deny` on errors. **Note**: `PreToolUse` is a convenience, not a security boundary—real containment comes from Docker user/container/network isolation and `--settings` `permissions.deny` (verified not overridden by `auto_approve`).
+- **Read-only `.agents` mount & steering guard**: `./generated_agents` is mounted `:ro` at `/workspace/.agents`; spec IDs and fields are strictly validated (`^[a-z0-9][a-z0-9_-]{0,63}$`, no newlines), invalid DB specs are quarantined at startup, rules rebuild atomically, and new/modified `AGENTS.md`, `GEMINI.md`, or nested `.agents` files in `/workspace` hold the next turn until reviewed and accepted.
+- **Isolated git & check execution**: Studio manages git history in a private `--git-dir` volume (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `info/attributes` `-filter -diff`), tracking full turn-to-repair commit ranges and flagging test/check modifications. Approved checks run in the `checker` container (`checker-exec` UID `1002`, `internal: true` network, no secrets) and only verify requirements explicitly listed in `covers`.
+- **Hardened preview server**: `preview` runs in its own non-root container (`preview` UID `1002`, `./workspace:ro`, controlled via Unix socket), requires an explicit command or build folder, refuses dotfiles and symlinks escaping root, and enforces `Host` (`localhost`/`127.0.0.1`).
 
 ### Remaining Known Limitations
 - **Same-UID `agy` shell vs. `agy_home`**: `agy` and its shell commands run as UID `1000` (`agent`), which owns `/home/agent/.gemini`. Use a **dedicated, limited Google account** for `agy` in Spec Studio, and only run `agy` on trusted workspaces.
-- **Agent user separation & `GEMINI_API_KEY`**: The `runner` API runs as UID `1001` (`runner`) while `agy` runs as UID `1000` (`agent`), so agent code cannot read `RUNNER_TOKEN`, `/app/runner.py`, or decide approvals. `GEMINI_API_KEY` is passed to `agy` only when `modelProvider` is `"gemini"`.
-- **Agent outbound traffic**: In production, restrict `agent_net` egress at the host/firewall to Google OAuth/AI endpoints (`accounts.google.com`, `oauth2.googleapis.com`, `*.googleapis.com`) and required package registries.
-- **Preview outbound traffic**: `preview_net` is a Docker bridge for publishing `127.0.0.1:8095`, so `preview` retains outbound NAT access while having no route to `studio`, `agent`, or `checker`.
+- **Agent user separation & `GEMINI_API_KEY`**: The `runner` API runs as UID `1001` (`runner`) while `agy_worker` runs as UID `1000` (`agent`), so agent processes cannot read `RUNNER_TOKEN`, `/app/runner.py`, or decide approvals (`/internal/hook-approval` is loopback `127.0.0.1:8092` with per-turn `X-Hook-Token`). `GEMINI_API_KEY` is passed to `agy` only when `modelProvider` is `"gemini"`.
+- **Checker-to-Studio network reachability**: Because `studio` and `checker` share `checker_net` (`internal: true`) for `studio -> checker:8091`, a compromised check process in `checker` can reach `studio:8080`'s unauthenticated endpoints (`/api/health`, `/api/auth/login` with rate limiting), though it has no `STUDIO_PASSWORD` or `studio_data` access.
+- **Agent & Preview outbound traffic**: `agent_net` and `preview_net` retain outbound NAT access (for Google endpoints and published `127.0.0.1:8095` port binding); restrict `agent_net` egress at the host/firewall in production.
 
 ---
 
 ## Running Tests
 
-- **Backend unit & security regression tests** (12 tests covering compiler, stream parser, checks/repair loop, and `PreToolUse` security):
+- **Backend unit & security regression tests** (30 tests in the isolated `test` build stage):
   ```bash
-  docker exec ag-harness-studio-1 python3 -m pytest -v /app/tests/
+  docker build --target test -t ag-harness-studio-test ./studio
+  docker run --rm ag-harness-studio-test
   ```
 - **Browser 3-panel E2E test** (Playwright + headless Chrome with `FakeBackend`):
   ```bash
