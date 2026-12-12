@@ -214,6 +214,10 @@ export async function submitApproval(approvalId: string, decision: "auto_approve
   });
 }
 
+export async function acceptSteeringChanges(): Promise<{ accepted: boolean; files: string[] }> {
+  return apiFetch("/api/steering/accept", { method: "POST" });
+}
+
 export async function streamPrompt(
   sessionId: string,
   payload: { prompt: string; model?: string; mode: "default" | "accept-edits" | "auto" | "plan" },

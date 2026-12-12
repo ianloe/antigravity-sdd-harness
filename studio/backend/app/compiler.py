@@ -370,6 +370,24 @@ SAFE_FILE_TOOLS = {
     "edit_file",
 }
 
+WRITE_FILE_TOOLS = {
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "sed_file",
+    "write_file",
+    "edit_file",
+}
+
+def is_steering_path(raw_path: str) -> bool:
+    norm = os.path.normpath(raw_path)
+    parts = [p.lower() for p in norm.split("/") if p]
+    if not parts:
+        return False
+    if ".agents" in parts:
+        return True
+    return parts[-1] in {"agents.md", "gemini.md"}
+
 def deny(reason: str) -> None:
     print(json.dumps({"decision": "deny", "reason": reason}))
     sys.exit(0)
@@ -445,6 +463,8 @@ def main() -> None:
             val = str(args.get(key) or "")
             if val and not is_in_workspace(val):
                 deny(f"Access outside /workspace denied: {val}")
+            if val and name in WRITE_FILE_TOOLS and is_steering_path(val):
+                deny(f"Steering file modification denied: {val}")
         print(json.dumps({"decision": "allow"}))
         sys.exit(0)
 

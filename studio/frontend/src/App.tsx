@@ -246,6 +246,25 @@ export function App() {
       setSessions((prev) =>
         prev.map((s) => (s.id === activeSessionId ? res.session : s)),
       );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("Steering files")) {
+        let preview = msg;
+        try {
+          const parsed = JSON.parse(msg);
+          const detail = parsed?.detail;
+          if (detail?.changes) {
+            preview = `${detail.message}\n\n` + detail.changes.map((c: { path: string; status: string; diff: string }) => `[${c.status}] ${c.path}\n${c.diff}`).join("\n\n");
+          }
+        } catch { /* use raw msg */ }
+        if (window.confirm(`${preview}\n\nAccept these steering file changes and retry?`)) {
+          await api.acceptSteeringChanges();
+          setRunning(false);
+          await runPromptText(text, mode);
+          return;
+        }
+      }
+      throw err;
     } finally {
       setRunning(false);
       setLivePrompt("");

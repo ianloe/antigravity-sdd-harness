@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
-from . import auth, checks, compiler, db, git_ops
+from . import auth, checks, compiler, db, git_ops, steering_guard
 from .agent_client import AgentBackend, FakeBackend, LiveAgentBackend
 from .app_runner import AppPreviewRunner
 from .models import ApprovalDecisionRequest, CreateSessionRequest, LoginRequest, PromptRequest, SpecItem, validate_spec_id
@@ -43,6 +43,8 @@ async def lifespan(_app: FastAPI):
     auth.validate_secret_token("CHECKER_TOKEN", os.environ.get("CHECKER_TOKEN", ""))
     db.init_db()
     git_ops.ensure_git_repo(WORKSPACE_DIR)
+    if db.get_setting("steering_baseline") is None:
+        db.set_setting("steering_baseline", json.dumps(steering_guard.scan_steering_files(WORKSPACE_DIR)))
     compiler.write_compiled_rules(db.list_specs(), GENERATED_AGENTS_DIR)
     yield
 
@@ -380,6 +382,26 @@ async def turn_revert(turn_id: str) -> dict[str, Any]:
     return git_ops.revert_turn(WORKSPACE_DIR, turn["commit_sha"])
 
 
+def _get_steering_changes() -> list[dict[str, Any]]:
+    raw = db.get_setting("steering_baseline")
+    baseline = json.loads(raw) if raw is not None else {}
+    current = steering_guard.scan_steering_files(WORKSPACE_DIR)
+    return steering_guard.diff_steering_snapshots(baseline, current)
+
+
+@app.get("/api/steering/status", dependencies=[Depends(auth.require_auth)])
+async def steering_status() -> dict[str, Any]:
+    changes = _get_steering_changes()
+    return {"pending": len(changes) > 0, "changes": changes}
+
+
+@app.post("/api/steering/accept", dependencies=[Depends(auth.require_auth)])
+async def steering_accept() -> dict[str, Any]:
+    current = steering_guard.scan_steering_files(WORKSPACE_DIR)
+    db.set_setting("steering_baseline", json.dumps(current))
+    return {"accepted": True, "files": sorted(current.keys())}
+
+
 @app.post("/api/sessions/{session_id}/prompt", dependencies=[Depends(auth.require_auth)])
 async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
     session = db.get_session(session_id)
@@ -387,6 +409,15 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
         raise HTTPException(status_code=404, detail="Session not found")
     if session_id in active_runs:
         raise HTTPException(status_code=409, detail="A turn is already running for this session")
+    steering_changes = _get_steering_changes()
+    if steering_changes:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Steering files (AGENTS.md / GEMINI.md / nested .agents) changed and require review before continuing.",
+                "changes": steering_changes,
+            },
+        )
 
     turn_id = str(uuid.uuid4())
     all_specs = db.list_specs()
