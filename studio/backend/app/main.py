@@ -283,6 +283,7 @@ class CheckApproveRequest(BaseModel):
 
 class AppStartRequest(BaseModel):
     command: str = ""
+    root_dir: str = ""
 
 
 @app.get("/api/checks/latest", dependencies=[Depends(auth.require_auth)])
@@ -307,12 +308,15 @@ async def run_checks_now() -> dict[str, Any]:
 
 @app.get("/api/app/status", dependencies=[Depends(auth.require_auth)])
 async def get_app_status() -> dict[str, Any]:
-    return app_runner.status()
+    return await app_runner.status()
 
 
 @app.post("/api/app/start", dependencies=[Depends(auth.require_auth)])
 async def start_app_preview(req: AppStartRequest) -> dict[str, Any]:
-    return await app_runner.start(req.command)
+    try:
+        return await app_runner.start(req.command, req.root_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/app/stop", dependencies=[Depends(auth.require_auth)])

@@ -33,11 +33,29 @@ services:
     cap_add:
       - SETUID
       - SETGID
-      - CHOWN
     mem_limit: 1g
     pids_limit: 128
     networks:
       - checker_net
+
+  preview:
+    build:
+      context: ./preview
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PREVIEW_PORT:-8095}:8095"
+    environment:
+      - WORKSPACE_DIR=/workspace
+      - PREVIEW_PORT=8095
+    volumes:
+      - ./workspace:/workspace:ro
+      - preview_ctrl:/run/preview
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 64
+    networks:
+      - preview_net
 
   studio:
     build:
@@ -45,24 +63,27 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${STUDIO_PORT:-8080}:8080"
-      - "127.0.0.1:${PREVIEW_PORT:-8095}:8095"
     environment:
       - STUDIO_PASSWORD=${STUDIO_PASSWORD:?STUDIO_PASSWORD must be set in .env}
       - RUNNER_TOKEN=${RUNNER_TOKEN:-specstudio-internal-runner-token}
       - RUNNER_URL=http://agent:8090
       - CHECKER_TOKEN=${CHECKER_TOKEN:-specstudio-internal-checker-token}
       - CHECKER_URL=http://checker:8091
+      - PREVIEW_SOCK=/run/preview/ctrl.sock
       - AGENT_BACKEND=${AGENT_BACKEND:-live}
       - WORKSPACE_DIR=/workspace
       - GENERATED_AGENTS_DIR=/generated_agents
       - DB_PATH=/data/studio.db
+      - STUDIO_GIT_DIR=/data/workspace.git
     volumes:
       - ./workspace:/workspace:rw
       - ./generated_agents:/generated_agents:rw
       - studio_data:/data
+      - preview_ctrl:/run/preview
     depends_on:
       - agent
       - checker
+      - preview
     networks:
       - default
       - agent_net
@@ -72,7 +93,9 @@ networks:
   agent_net:
   checker_net:
     internal: true
+  preview_net:
 
 volumes:
   agy_home:
   studio_data:
+  preview_ctrl:

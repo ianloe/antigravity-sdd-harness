@@ -109,10 +109,10 @@ export async function fetchAppStatus(): Promise<AppPreviewStatus> {
   return apiFetch("/api/app/status");
 }
 
-export async function startAppPreview(command: string): Promise<AppPreviewStatus> {
+export async function startAppPreview(command: string, rootDir = ""): Promise<AppPreviewStatus> {
   return apiFetch("/api/app/start", {
     method: "POST",
-    body: JSON.stringify({ command }),
+    body: JSON.stringify({ command, root_dir: rootDir }),
   });
 }
 

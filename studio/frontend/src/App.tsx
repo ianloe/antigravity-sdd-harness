@@ -52,7 +52,9 @@ export function App() {
   const [revertMsg, setRevertMsg] = useState<string>("");
   const [checksEval, setChecksEval] = useState<ChecksEvaluation | null>(null);
   const [appStatus, setAppStatus] = useState<AppPreviewStatus | null>(null);
-  const [appCommand, setAppCommand] = useState("python3 -m http.server 8095");
+  const [appRootDir, setAppRootDir] = useState("dist");
+  const [appCommand, setAppCommand] = useState("");
+  const [appError, setAppError] = useState("");
   const [iframeKey, setIframeKey] = useState(0);
 
   // Resizable panel widths (percentages)
@@ -988,19 +990,31 @@ export function App() {
                 <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                   <input
                     className="input"
+                    style={{ width: 120, fontSize: 12, padding: "5px 8px" }}
+                    value={appRootDir}
+                    onChange={(e) => setAppRootDir(e.target.value)}
+                    placeholder="Build folder (e.g. dist)"
+                  />
+                  <input
+                    className="input"
                     style={{ flex: 1, fontSize: 12, padding: "5px 8px" }}
                     value={appCommand}
                     onChange={(e) => setAppCommand(e.target.value)}
-                    placeholder="Command to start app on port 8095"
+                    placeholder="Optional custom command (overrides build folder)"
                   />
                   {!appStatus?.running ? (
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
                       onClick={async () => {
-                        const st = await api.startAppPreview(appCommand);
-                        setAppStatus(st);
-                        setIframeKey((k) => k + 1);
+                        setAppError("");
+                        try {
+                          const st = await api.startAppPreview(appCommand, appRootDir);
+                          setAppStatus(st);
+                          setIframeKey((k) => k + 1);
+                        } catch (err) {
+                          setAppError(err instanceof Error ? err.message : "Failed to start preview");
+                        }
                       }}
                     >
                       Start
@@ -1029,6 +1043,7 @@ export function App() {
                 <div className="muted" style={{ fontSize: 11 }}>
                   Status: {appStatus?.running ? `Running (PID ${appStatus.pid}) on port ${appStatus.port}` : "Stopped"}
                 </div>
+                {appError && <div style={{ color: "var(--danger)", fontSize: 12 }}>{appError}</div>}
 
                 {appStatus?.running && (
                   <iframe
