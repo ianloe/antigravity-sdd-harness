@@ -680,7 +680,7 @@ export function App() {
           <div className="chat-messages">
             {turns.length === 0 && !running && (
               <div className="muted">
-                Send a prompt below. With <code>FakeBackend</code>, try typing <code>approve</code> to test an approval card or <code>soft-deny</code> to test a soft-denied tool call.
+                Send a prompt below. Active specs are compiled into <code>.agents/rules/</code> before each turn.
               </div>
             )}
 
