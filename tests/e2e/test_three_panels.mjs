@@ -35,7 +35,8 @@ try {
   assert(specsText.includes("Testing Standards"), "Missing Testing Standards spec");
   assert(specsText.includes("Python Style"), "Missing Python Style spec");
 
-  // 3. Start a new session, send a prompt with FakeBackend, and verify streaming response + active spec chips
+  // 3. Ensure FakeBackend is selected, start a new session, send a prompt, and verify streaming response + active spec chips
+  await page.selectOption('select[aria-label="Backend mode"]', "fake");
   await promptPanel.locator('button:has-text("+ New")').click();
   const chipsText = await promptPanel.locator('div[aria-label="Active specs"]').innerText();
   assert(chipsText.includes("security-baseline"), "Missing active spec chip");

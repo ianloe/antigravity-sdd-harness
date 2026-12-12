@@ -476,3 +476,50 @@ textarea {
   font-size: 11px;
 }
 
+.domain-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.domain-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.domain-pill[aria-pressed="true"] {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: rgba(106, 163, 255, 0.5);
+  font-weight: 600;
+}
+
+.domain-group {
+  margin-bottom: 10px;
+}
+
+.domain-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+
+.domain-header:hover {
+  border-color: var(--accent);
+}
+

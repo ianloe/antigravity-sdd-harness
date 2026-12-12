@@ -15,6 +15,17 @@ export function App() {
   const [specs, setSpecs] = useState<SpecItem[]>([]);
   const [specAnalysis, setSpecAnalysis] = useState<SpecAnalysis | null>(null);
   const [specSearch, setSpecSearch] = useState("");
+  const [selectedDomain, setSelectedDomain] = useState<string>("All");
+  const [collapsedDomains, setCollapsedDomains] = useState<Record<string, boolean>>({
+    Architecture: true,
+    Engineering: true,
+    Security: true,
+    Design: true,
+    Data: true,
+    Quality: true,
+    Operations: true,
+    "AI and agents": true,
+  });
   const [editingSpec, setEditingSpec] = useState<{ spec: SpecItem; isNew: boolean } | null>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -267,17 +278,64 @@ export function App() {
 
   const activeSpecs = useMemo(() => specs.filter((s) => s.enabled), [specs]);
 
+  const getSpecDomain = useCallback((s: SpecItem): string => {
+    const m = s.description.match(/^\[([^·\]]+)/);
+    return m ? m[1].trim() : "Core Starters";
+  }, []);
+
+  const domainCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const s of specs) {
+      const d = getSpecDomain(s);
+      counts[d] = (counts[d] || 0) + 1;
+    }
+    return counts;
+  }, [specs, getSpecDomain]);
+
   const filteredSpecs = useMemo(() => {
     const q = specSearch.trim().toLowerCase();
-    if (!q) return specs;
-    return specs.filter(
-      (s) =>
+    return specs.filter((s) => {
+      if (selectedDomain === "Active" && !s.enabled) return false;
+      if (selectedDomain !== "All" && selectedDomain !== "Active" && getSpecDomain(s) !== selectedDomain) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         s.id.toLowerCase().includes(q) ||
         s.title.toLowerCase().includes(q) ||
         s.description.toLowerCase().includes(q) ||
-        s.requirements.some((r) => r.id.toLowerCase().includes(q) || r.text.toLowerCase().includes(q)),
-    );
-  }, [specs, specSearch]);
+        s.requirements.some((r) => r.id.toLowerCase().includes(q) || r.text.toLowerCase().includes(q))
+      );
+    });
+  }, [specs, specSearch, selectedDomain, getSpecDomain]);
+
+  const groupedSpecs = useMemo(() => {
+    const order = [
+      "Core Starters",
+      "Architecture",
+      "Engineering",
+      "Security",
+      "Design",
+      "Data",
+      "Quality",
+      "Operations",
+      "AI and agents",
+    ];
+    const map = new Map<string, SpecItem[]>();
+    for (const s of filteredSpecs) {
+      const d = getSpecDomain(s);
+      const list = map.get(d) || [];
+      list.push(s);
+      map.set(d, list);
+    }
+    const entries = Array.from(map.entries());
+    entries.sort((a, b) => {
+      const ia = order.indexOf(a[0]);
+      const ib = order.indexOf(b[0]);
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib) || a[0].localeCompare(b[0]);
+    });
+    return entries;
+  }, [filteredSpecs, getSpecDomain]);
 
   const timelineEvents = useMemo(() => {
     if (running || liveEvents.length > 0) return liveEvents;
@@ -463,65 +521,121 @@ export function App() {
                   </div>
                 )}
 
-                {filteredSpecs.map((spec) => {
-                  const stats = specAnalysis?.per_spec[spec.id];
+                <div className="domain-pills" role="group" aria-label="Filter specs by domain">
+                  <button
+                    type="button"
+                    className="domain-pill"
+                    aria-pressed={selectedDomain === "All"}
+                    onClick={() => setSelectedDomain("All")}
+                  >
+                    All ({specs.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="domain-pill"
+                    aria-pressed={selectedDomain === "Active"}
+                    onClick={() => setSelectedDomain("Active")}
+                  >
+                    Active ({activeSpecs.length})
+                  </button>
+                  {Object.keys(domainCounts).map((dom) => (
+                    <button
+                      key={dom}
+                      type="button"
+                      className="domain-pill"
+                      aria-pressed={selectedDomain === dom}
+                      onClick={() => setSelectedDomain(dom)}
+                    >
+                      {dom} ({domainCounts[dom]})
+                    </button>
+                  ))}
+                </div>
+
+                {groupedSpecs.map(([domain, items]) => {
+                  const isSearching = specSearch.trim().length > 0 || selectedDomain !== "All";
+                  const isCollapsed = !isSearching && Boolean(collapsedDomains[domain]);
+                  const activeInDom = items.filter((i) => i.enabled).length;
                   return (
-                    <div key={spec.id} className="spec-card">
-                      <div className="spec-card-top">
-                        <span className="spec-title">{spec.title}</span>
-                        <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                          <input
-                            type="checkbox"
-                            checked={spec.enabled}
-                            onChange={() => handleToggleSpec(spec)}
-                          />
-                          <span className="muted" style={{ fontSize: 12 }}>
-                            {spec.enabled ? "On" : "Off"}
-                          </span>
-                        </label>
-                      </div>
-                      <div className="spec-meta">
-                        <span className="badge">{spec.id}</span>
-                        <span className="badge">{spec.mode}</span>
-                        <span className="badge">prio {spec.priority}</span>
-                        <span>{spec.requirements.length} reqs</span>
-                        {stats && <span>~{stats.tokens} tok ({stats.bytes}B)</span>}
-                      </div>
-                      {spec.description && (
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          {spec.description}
-                        </div>
-                      )}
-                      <div className="spec-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setEditingSpec({ spec, isNew: false })}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => handleDuplicateSpec(spec.id)}
-                        >
-                          Duplicate
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => handleExportSpec(spec.id)}
-                        >
-                          Export
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          onClick={() => handleDeleteSpec(spec.id)}
-                        >
-                          Delete
-                        </button>
-                      </div>
+                    <div key={domain} className="domain-group">
+                      <button
+                        type="button"
+                        className="domain-header"
+                        aria-expanded={!isCollapsed}
+                        onClick={() =>
+                          setCollapsedDomains((prev) => ({ ...prev, [domain]: !isCollapsed }))
+                        }
+                      >
+                        <span>
+                          {isCollapsed ? "▸" : "▾"} {domain} ({items.length})
+                        </span>
+                        <span className={`badge ${activeInDom > 0 ? "ok" : ""}`}>
+                          {activeInDom} active
+                        </span>
+                      </button>
+
+                      {!isCollapsed &&
+                        items.map((spec) => {
+                          const stats = specAnalysis?.per_spec[spec.id];
+                          return (
+                            <div key={spec.id} className="spec-card">
+                              <div className="spec-card-top">
+                                <span className="spec-title">{spec.title}</span>
+                                <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={spec.enabled}
+                                    onChange={() => handleToggleSpec(spec)}
+                                  />
+                                  <span className="muted" style={{ fontSize: 12 }}>
+                                    {spec.enabled ? "On" : "Off"}
+                                  </span>
+                                </label>
+                              </div>
+                              <div className="spec-meta">
+                                <span className="badge">{spec.id}</span>
+                                <span className="badge">{spec.mode}</span>
+                                <span className="badge">prio {spec.priority}</span>
+                                <span>{spec.requirements.length} reqs</span>
+                                {stats && <span>~{stats.tokens} tok</span>}
+                              </div>
+                              {spec.description && (
+                                <div className="muted" style={{ fontSize: 12 }}>
+                                  {spec.description}
+                                </div>
+                              )}
+                              <div className="spec-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => setEditingSpec({ spec, isNew: false })}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => handleDuplicateSpec(spec.id)}
+                                >
+                                  Duplicate
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => handleExportSpec(spec.id)}
+                                >
+                                  Export
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger"
+                                  onClick={() => handleDeleteSpec(spec.id)}
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                     </div>
                   );
                 })}
