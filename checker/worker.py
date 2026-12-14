@@ -19,6 +19,19 @@ def _clean_env() -> dict[str, str]:
     }
 
 
+def _resolve_workdir(raw_workdir: str | None) -> str:
+    base = Path(WORKSPACE_DIR).resolve()
+    cleaned = (raw_workdir or ".").strip().replace("\\", "/")
+    if not cleaned or cleaned == ".":
+        return str(base)
+    if cleaned.startswith("/") or "\x00" in cleaned or ".." in cleaned.split("/"):
+        return str(base)
+    target = (base / cleaned).resolve()
+    if target != base and not str(target).startswith(str(base) + "/"):
+        return str(base)
+    return str(target) if target.is_dir() else str(base)
+
+
 def _apply_limits() -> None:
     os.setsid()
     # 1 GiB virtual memory, 64 processes, 256 open files
@@ -35,10 +48,11 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         req = json.loads(raw.decode("utf-8"))
         command = str(req.get("command", ""))
         timeout = max(1, min(int(req.get("timeout", 60)), 300))
+        run_cwd = _resolve_workdir(req.get("workdir"))
 
         proc = await asyncio.create_subprocess_shell(
             command,
-            cwd=WORKSPACE_DIR,
+            cwd=run_cwd,
             env=_clean_env(),
             preexec_fn=_apply_limits,
             stdout=asyncio.subprocess.PIPE,

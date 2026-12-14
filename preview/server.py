@@ -22,6 +22,20 @@ _reader_task: asyncio.Task[None] | None = None
 class StartRequest(BaseModel):
     command: str = ""
     root_dir: str = ""
+    workdir: str = "."
+
+
+def _resolve_project_root(raw_workdir: str | None) -> Path:
+    base = WORKSPACE_DIR
+    cleaned = (raw_workdir or ".").strip().replace("\\", "/")
+    if not cleaned or cleaned == ".":
+        return base
+    if cleaned.startswith("/") or "\x00" in cleaned or ".." in cleaned.split("/"):
+        return base
+    target = (base / cleaned).resolve()
+    if target != base and not str(target).startswith(str(base) + "/"):
+        return base
+    return target if target.is_dir() else base
 
 
 def _clean_env() -> dict[str, str]:
@@ -92,6 +106,7 @@ async def start(req: StartRequest) -> dict[str, Any]:
 
     cmd = req.command.strip()
     root = req.root_dir.strip()
+    project_root = _resolve_project_root(req.workdir)
 
     if not cmd:
         if not root:
@@ -99,7 +114,7 @@ async def start(req: StartRequest) -> dict[str, Any]:
                 status_code=400,
                 detail="Specify a build folder (e.g. dist, build, public) or an explicit command.",
             )
-        target = (WORKSPACE_DIR / root).resolve()
+        target = (project_root / root).resolve()
         if target == WORKSPACE_DIR or not str(target).startswith(str(WORKSPACE_DIR) + "/"):
             raise HTTPException(
                 status_code=400,
@@ -124,7 +139,7 @@ async def start(req: StartRequest) -> dict[str, Any]:
         _command = cmd
         _proc = await asyncio.create_subprocess_shell(
             cmd,
-            cwd=str(WORKSPACE_DIR),
+            cwd=str(project_root),
             env=_clean_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,

@@ -8,11 +8,28 @@
   --text-muted: #9aa3b5;
   --accent: #6aa3ff;
   --accent-bg: rgba(106, 163, 255, 0.14);
+  --btn-primary-text: #09101d;
   --success: #4ade80;
   --danger: #f87171;
   --warn: #fbbf24;
   --font-sans: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f6fa;
+  --bg-elev: #ffffff;
+  --bg-muted: #e9edf5;
+  --border: #d0d7e2;
+  --text: #161b26;
+  --text-muted: #556075;
+  --accent: #2563eb;
+  --accent-bg: rgba(37, 99, 235, 0.1);
+  --btn-primary-text: #ffffff;
+  --success: #16a34a;
+  --danger: #dc2626;
+  --warn: #d97706;
 }
 
 * {
@@ -186,7 +203,7 @@ textarea {
 
 .btn-primary {
   background: var(--accent);
-  color: #09101d;
+  color: var(--btn-primary-text);
   border-color: var(--accent);
   font-weight: 600;
 }
@@ -523,3 +540,70 @@ textarea {
   border-color: var(--accent);
 }
 
+
+.composer.drag-over {
+  border-color: var(--accent);
+  background: rgba(106, 163, 255, 0.08);
+}
+
+.attachment-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: 12px;
+  max-width: 240px;
+}
+
+.attachment-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.attachment-msg-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.attachment-msg-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: 11px;
+}
+
+.attachment-msg-img {
+  max-width: 140px;
+  max-height: 90px;
+  border-radius: 4px;
+  object-fit: contain;
+  display: block;
+}
+
+.dir-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 110px;
+  overflow-y: auto;
+}

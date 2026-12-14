@@ -57,6 +57,7 @@ class RunRequest(BaseModel):
     model: str | None = None
     mode: str = "default"
     timeout_seconds: int = 300
+    workdir: str = "."
 
 
 class HookApprovalRequest(BaseModel):
@@ -177,6 +178,7 @@ async def run_turn(req: RunRequest) -> StreamingResponse:
                 "model": req.model,
                 "mode": req.mode,
                 "timeout_seconds": req.timeout_seconds,
+                "workdir": req.workdir,
                 "hook_token": _active_hook_token,
             }
             writer.write((json.dumps(payload) + "\n").encode("utf-8"))

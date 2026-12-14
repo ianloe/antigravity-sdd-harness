@@ -14,6 +14,20 @@ _active_proc: asyncio.subprocess.Process | None = None
 _login_proc: asyncio.subprocess.Process | None = None
 
 
+def _resolve_workdir(raw_workdir: str | None) -> str:
+    base = Path(WORKSPACE_DIR).resolve()
+    cleaned = (raw_workdir or ".").strip().replace("\\", "/")
+    if not cleaned or cleaned == ".":
+        return str(base)
+    if cleaned.startswith("/") or "\x00" in cleaned or ".." in cleaned.split("/"):
+        return str(base)
+    target = (base / cleaned).resolve()
+    if target != base and not str(target).startswith(str(base) + "/"):
+        return str(base)
+    target.mkdir(parents=True, exist_ok=True)
+    return str(target)
+
+
 def _should_pass_gemini_key() -> bool:
     try:
         if SETTINGS_PATH.exists():
@@ -192,9 +206,10 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             if req.get("mode") and req["mode"] != "default":
                 args.extend(["--mode", req["mode"]])
 
+            run_cwd = _resolve_workdir(req.get("workdir"))
             proc = await asyncio.create_subprocess_exec(
                 *args,
-                cwd=WORKSPACE_DIR,
+                cwd=run_cwd,
                 env=_agy_env(req.get("hook_token", "")),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

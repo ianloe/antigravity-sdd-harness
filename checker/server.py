@@ -21,6 +21,7 @@ def verify_token(x_checker_token: str = Header(default="")) -> None:
 class CheckRunRequest(BaseModel):
     command: str
     timeout: int = 60
+    workdir: str = "."
 
 
 @app.get("/health")
@@ -32,7 +33,7 @@ def health() -> dict[str, str]:
 async def run_check(req: CheckRunRequest) -> dict[str, object]:
     reader, writer = await asyncio.open_unix_connection(SOCK_PATH)
     try:
-        payload = json.dumps({"command": req.command, "timeout": req.timeout}) + "\n"
+        payload = json.dumps({"command": req.command, "timeout": req.timeout, "workdir": req.workdir}) + "\n"
         writer.write(payload.encode("utf-8"))
         await writer.drain()
         raw = await asyncio.wait_for(reader.readline(), timeout=min(req.timeout, 300) + 10)

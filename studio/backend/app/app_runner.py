@@ -16,11 +16,11 @@ class AppPreviewRunner:
         transport = httpx.AsyncHTTPTransport(uds=PREVIEW_SOCK)
         return httpx.AsyncClient(transport=transport, base_url="http://preview", timeout=15.0)
 
-    async def start(self, command: str = "", root_dir: str = "") -> dict[str, Any]:
+    async def start(self, command: str = "", root_dir: str = "", workdir: str = ".") -> dict[str, Any]:
         if not command.strip() and not root_dir.strip():
             raise ValueError("Specify a build folder (e.g. dist, build, public) or an explicit command.")
         async with self._client() as client:
-            resp = await client.post("/start", json={"command": command, "root_dir": root_dir})
+            resp = await client.post("/start", json={"command": command, "root_dir": root_dir, "workdir": workdir})
             if resp.status_code != 200:
                 detail = resp.json().get("detail") if resp.headers.get("content-type", "").startswith("application/json") else resp.text
                 raise ValueError(detail or f"Preview start failed ({resp.status_code})")

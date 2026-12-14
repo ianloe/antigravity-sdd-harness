@@ -24,6 +24,7 @@ async def run_single_check(
     check_name: str,
     command: str,
     timeout: int = 60,
+    workdir: str = ".",
 ) -> dict[str, Any]:
     """Run an approved check command in the isolated checker container."""
     try:
@@ -31,7 +32,7 @@ async def run_single_check(
             resp = await client.post(
                 f"{CHECKER_URL.rstrip('/')}/run",
                 headers={"X-Checker-Token": CHECKER_TOKEN},
-                json={"command": command, "timeout": timeout},
+                json={"command": command, "timeout": timeout, "workdir": workdir},
             )
             if resp.status_code != 200:
                 return {
@@ -66,6 +67,7 @@ async def evaluate_active_checks(
     workspace_dir: Path,
     specs: list[dict[str, Any]],
     approved_map: dict[tuple[str, str], str],
+    workdir: str = ".",
 ) -> dict[str, Any]:
     """Run approved checks for enabled specs; unapproved/missing checks stay unverified."""
     check_results: list[dict[str, Any]] = []
@@ -96,7 +98,10 @@ async def evaluate_active_checks(
                     "output": "Waiting for exact command approval before execution.",
                 }
             else:
-                res = await run_single_check(workspace_dir, sid, cname, cmd, timeout)
+                if workdir and workdir != ".":
+                    res = await run_single_check(workspace_dir, sid, cname, cmd, timeout, workdir=workdir)
+                else:
+                    res = await run_single_check(workspace_dir, sid, cname, cmd, timeout)
                 res["approved"] = True
             res["covers"] = [str(c).strip() for c in chk.get("covers", []) if str(c).strip()]
             check_results.append(res)

@@ -2,11 +2,70 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import * as api from "./api";
 import bannerUrl from "./assets/spec-studio-banner.jpg";
 import { SpecEditor } from "./SpecEditor";
-import type { AppPreviewStatus, ChecksEvaluation, ModelOption, Session, SpecAnalysis, SpecItem, StreamEvent, Turn, TurnDiff } from "./types";
+import type { AppPreviewStatus, AttachmentItem, ChecksEvaluation, ModelOption, Project, Session, SpecAnalysis, SpecItem, StreamEvent, Turn, TurnDiff } from "./types";
 
 type PreviewTab = "activity" | "changes" | "checks" | "app";
 
+interface PendingAttachment extends AttachmentItem {
+  previewUrl?: string;
+}
+
+function AuthImage({
+  projectId,
+  filename,
+  alt,
+  className,
+}: {
+  projectId: string;
+  filename: string;
+  alt: string;
+  className?: string;
+}) {
+  const [src, setSrc] = useState<string>("");
+  useEffect(() => {
+    let active = true;
+    let objUrl = "";
+    api
+      .fetchUploadBlobUrl(projectId, filename)
+      .then((u) => {
+        if (active) {
+          objUrl = u;
+          setSrc(u);
+        } else {
+          URL.revokeObjectURL(u);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [projectId, filename]);
+
+  if (!src) return <span className="muted" style={{ fontSize: 11 }}>{alt}</span>;
+  return <img src={src} alt={alt} className={className} />;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function App() {
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    const saved = localStorage.getItem("spec_studio_theme");
+    return saved === "light" ? "light" : "dark";
+  });
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
@@ -31,14 +90,26 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>("");
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string>("default");
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [workspaceDirs, setWorkspaceDirs] = useState<string[]>([]);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectWorkdir, setNewProjectWorkdir] = useState("");
+  const [projectError, setProjectError] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [turns, setTurns] = useState<Turn[]>([]);
 
   const [promptText, setPromptText] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [composerDragOver, setComposerDragOver] = useState(false);
+  const promptFileInputRef = useRef<HTMLInputElement>(null);
   const [planFirst, setPlanFirst] = useState(false);
   const [running, setRunning] = useState(false);
   const [livePrompt, setLivePrompt] = useState<string>("");
+  const [liveAttachments, setLiveAttachments] = useState<PendingAttachment[]>([]);
   const [liveText, setLiveText] = useState<string>("");
   const [liveEvents, setLiveEvents] = useState<StreamEvent[]>([]);
   const [pendingApproval, setPendingApproval] = useState<StreamEvent["approval"] | null>(null);
@@ -63,16 +134,22 @@ export function App() {
   const gridRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("spec_studio_theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
     api.checkAuth().then(setAuthed);
   }, []);
 
   const loadWorkspaceData = useCallback(async () => {
     try {
-      const [h, sp, md, ss, au, ck, ap] = await Promise.all([
+      const [h, sp, md, pj, ss, au, ck, ap] = await Promise.all([
         api.fetchHealth(),
         api.fetchSpecs(),
         api.fetchModels(),
-        api.fetchSessions(),
+        api.fetchProjects(),
+        api.fetchSessions(activeProjectId),
         api.fetchAgyAuthStatus(),
         api.fetchLatestChecks(),
         api.fetchAppStatus(),
@@ -81,6 +158,7 @@ export function App() {
       setSpecs(sp.specs);
       setSpecAnalysis(sp.analysis);
       setModels(md);
+      setProjects(pj);
       setAgyAuth(au);
       setChecksEval(ck);
       setAppStatus(ap);
@@ -96,7 +174,7 @@ export function App() {
         setAuthed(false);
       }
     }
-  }, [activeSessionId, selectedModel]);
+  }, [activeProjectId, activeSessionId, selectedModel]);
 
   useEffect(() => {
     if (authed) {
@@ -204,8 +282,100 @@ export function App() {
     }
   };
 
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) || { id: "default", name: "Workspace Root", workdir: "." },
+    [projects, activeProjectId],
+  );
+
+  const handleSelectProject = async (projectId: string) => {
+    setActiveProjectId(projectId);
+    setTurns([]);
+    setLiveEvents([]);
+    setLiveText("");
+    setSelectedDiffTurnId("");
+    setPendingAttachments((prev) => {
+      prev.forEach((a) => {
+        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+      });
+      return [];
+    });
+    const ss = await api.fetchSessions(projectId);
+    setSessions(ss);
+    setActiveSessionId(ss.length > 0 ? ss[0].id : "");
+  };
+
+  const openProjectModal = async () => {
+    setProjectError("");
+    setProjectModalOpen(true);
+    try {
+      const dirs = await api.fetchWorkspaceDirs();
+      setWorkspaceDirs(dirs);
+    } catch {
+      setWorkspaceDirs(["."]);
+    }
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProjectError("");
+    if (!newProjectName.trim()) {
+      setProjectError("Project name is required");
+      return;
+    }
+    try {
+      const created = await api.createProject(newProjectName.trim(), newProjectWorkdir.trim() || ".");
+      setProjects((prev) => [...prev, created]);
+      setNewProjectName("");
+      setNewProjectWorkdir("");
+      setProjectModalOpen(false);
+      await handleSelectProject(created.id);
+    } catch (err) {
+      setProjectError(err instanceof Error ? err.message : "Failed to create project");
+    }
+  };
+
+  const handleDeleteProject = async (projectId: string) => {
+    await api.deleteProject(projectId);
+    setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    if (activeProjectId === projectId) {
+      await handleSelectProject("default");
+    }
+  };
+
+  const handleAttachFiles = async (fileList: FileList | File[] | null) => {
+    if (!fileList) return;
+    const filesArr = Array.from(fileList);
+    if (filesArr.length === 0) return;
+    setUploadingFiles(true);
+    try {
+      const payloadFiles = await Promise.all(
+        filesArr.map(async (f) => ({
+          name: f.name || `pasted-${Date.now()}.png`,
+          content_type: f.type || "application/octet-stream",
+          data_base64: await readFileAsBase64(f),
+        })),
+      );
+      const uploaded = await api.uploadProjectFiles(activeProjectId, payloadFiles);
+      const withPreviews: PendingAttachment[] = uploaded.map((u, idx) => ({
+        ...u,
+        previewUrl: u.is_image && filesArr[idx] ? URL.createObjectURL(filesArr[idx]) : undefined,
+      }));
+      setPendingAttachments((prev) => [...prev, ...withPreviews]);
+    } finally {
+      setUploadingFiles(false);
+    }
+  };
+
+  const removePendingAttachment = (idx: number) => {
+    setPendingAttachments((prev) => {
+      const target = prev[idx];
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
   const handleNewSession = async () => {
-    const s = await api.createSession("New Session", selectedModel || undefined);
+    const s = await api.createSession("New Session", selectedModel || undefined, activeProjectId);
     setSessions((prev) => [s, ...prev]);
     setActiveSessionId(s.id);
     setTurns([]);
@@ -213,19 +383,67 @@ export function App() {
     setLiveText("");
   };
 
-  const runPromptText = async (text: string, mode: "default" | "plan") => {
+  const handleRenameSession = async () => {
+    const cur = sessions.find((s) => s.id === activeSessionId);
+    if (!cur) return;
+    const nextTitle = window.prompt("Rename session:", cur.title);
+    if (!nextTitle || !nextTitle.trim() || nextTitle.trim() === cur.title) return;
+    const updated = await api.updateSession(cur.id, { title: nextTitle.trim() });
+    setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+  };
+
+  const handleDeleteSession = async () => {
+    const cur = sessions.find((s) => s.id === activeSessionId);
+    if (!cur || running) return;
+    if (!window.confirm(`Delete session "${cur.title}" and its chat history?`)) return;
+    await api.deleteSession(cur.id);
+    const remaining = sessions.filter((s) => s.id !== cur.id);
+    if (remaining.length > 0) {
+      setSessions(remaining);
+      setActiveSessionId(remaining[0].id);
+    } else {
+      const fresh = await api.fetchSessions(activeProjectId);
+      setSessions(fresh);
+      setActiveSessionId(fresh.length > 0 ? fresh[0].id : "");
+    }
+    setTurns([]);
+    setLiveEvents([]);
+    setLiveText("");
+  };
+
+  const runPromptText = async (
+    text: string,
+    mode: "default" | "plan",
+    attachmentsToSend: PendingAttachment[] = [],
+  ) => {
     if (!activeSessionId || !text.trim() || running) return;
     setRunning(true);
     setLivePrompt(text);
+    setLiveAttachments(attachmentsToSend);
     setLiveText("");
     setLiveEvents([]);
     setPendingApproval(null);
     setActiveTab("activity");
 
+    const cleanAttachments: AttachmentItem[] = attachmentsToSend.map(
+      ({ name, rel_path, content_type, size, is_image }) => ({
+        name,
+        rel_path,
+        content_type,
+        size,
+        is_image,
+      }),
+    );
+
     try {
       await api.streamPrompt(
         activeSessionId,
-        { prompt: text, model: selectedModel || undefined, mode },
+        {
+          prompt: text,
+          model: selectedModel || undefined,
+          mode,
+          attachments: cleanAttachments,
+        },
         (evt) => {
           setLiveEvents((prev) => [...prev, evt]);
           if (evt.event === "step_update" && evt.step_update?.step_type === "agent_response") {
@@ -258,9 +476,9 @@ export function App() {
           }
         } catch { /* use raw msg */ }
         if (window.confirm(`${preview}\n\nAccept these steering file changes and retry?`)) {
-          await api.acceptSteeringChanges();
+          await api.acceptSteeringChanges(activeProjectId);
           setRunning(false);
-          await runPromptText(text, mode);
+          await runPromptText(text, mode, attachmentsToSend);
           return;
         }
       }
@@ -268,6 +486,7 @@ export function App() {
     } finally {
       setRunning(false);
       setLivePrompt("");
+      setLiveAttachments([]);
       setLiveText("");
       setPendingApproval(null);
     }
@@ -275,10 +494,12 @@ export function App() {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!promptText.trim()) return;
-    const text = promptText;
+    if ((!promptText.trim() && pendingAttachments.length === 0) || uploadingFiles) return;
+    const text = promptText.trim() || "Please inspect the attached file(s).";
+    const attached = pendingAttachments;
     setPromptText("");
-    await runPromptText(text, planFirst ? "plan" : "default");
+    setPendingAttachments([]);
+    await runPromptText(text, planFirst ? "plan" : "default", attached);
   };
 
   const handleApproval = async (decision: "auto_approve" | "deny") => {
@@ -439,8 +660,41 @@ export function App() {
               Sign in agy
             </button>
           )}
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: 8 }}>
+            <span className="muted" style={{ fontSize: 12 }}>Project:</span>
+            <select
+              className="select"
+              style={{ padding: "3px 8px", fontSize: 12 }}
+              value={activeProjectId}
+              onChange={(e) => handleSelectProject(e.target.value)}
+              aria-label="Project selector"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.workdir === "." ? "/workspace" : `/workspace/${p.workdir}`})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={openProjectModal}
+              title="Create or manage projects and working directories"
+            >
+              + Project
+            </button>
+          </div>
         </div>
         <div className="topbar-right">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            title="Toggle light/dark mode"
+            aria-label="Toggle light/dark mode"
+          >
+            {theme === "dark" ? "☀ Light" : "🌙 Dark"}
+          </button>
           <button type="button" className="btn" onClick={handleLogout}>
             Sign Out
           </button>
@@ -681,6 +935,26 @@ export function App() {
               <button type="button" className="btn" style={{ padding: "3px 8px", fontSize: 12 }} onClick={handleNewSession}>
                 + New
               </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: "3px 8px", fontSize: 12 }}
+                onClick={() => void handleRenameSession()}
+                disabled={!activeSessionId || running}
+                title="Rename current session"
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                style={{ padding: "3px 8px", fontSize: 12 }}
+                onClick={() => void handleDeleteSession()}
+                disabled={!activeSessionId || running}
+                title="Delete current session"
+              >
+                Delete
+              </button>
             </div>
             <select
               className="select"
@@ -697,7 +971,17 @@ export function App() {
             </select>
           </div>
 
-          <div className="chip-row" aria-label="Active specs">
+          <div className="chip-row" aria-label="Active specs" style={{ alignItems: "center" }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ padding: "2px 8px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}
+              onClick={openProjectModal}
+              title="Change project or working directory"
+            >
+              <span>📁 {activeProject.workdir === "." ? "/workspace" : `/workspace/${activeProject.workdir}`}</span>
+              <span style={{ color: "var(--accent)" }}>Change Dir</span>
+            </button>
             {activeSpecs.length === 0 ? (
               <span className="muted" style={{ fontSize: 12 }}>No active specs</span>
             ) : (
@@ -718,7 +1002,28 @@ export function App() {
 
             {turns.map((t) => (
               <div key={t.id} className="turn-block">
-                <div className="msg-user">{t.prompt}</div>
+                <div className="msg-user">
+                  <div>{t.prompt}</div>
+                  {t.attachments && t.attachments.length > 0 && (
+                    <div className="attachment-msg-grid">
+                      {t.attachments.map((att, idx) => (
+                        <div key={`${att.rel_path}-${idx}`} className="attachment-msg-card">
+                          {att.is_image ? (
+                            <AuthImage
+                              projectId={activeProjectId}
+                              filename={att.name}
+                              alt={att.name}
+                              className="attachment-msg-img"
+                            />
+                          ) : (
+                            <span>📎</span>
+                          )}
+                          <span>{att.rel_path}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <div className="msg-agent">
                   <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6, fontSize: 11 }} className="muted">
                     <span>mode: {t.mode} • status: {t.status}</span>
@@ -731,7 +1036,23 @@ export function App() {
 
             {running && (
               <div className="turn-block">
-                <div className="msg-user">{livePrompt}</div>
+                <div className="msg-user">
+                  <div>{livePrompt}</div>
+                  {liveAttachments.length > 0 && (
+                    <div className="attachment-msg-grid">
+                      {liveAttachments.map((att, idx) => (
+                        <div key={`${att.rel_path}-${idx}`} className="attachment-msg-card">
+                          {att.is_image && att.previewUrl ? (
+                            <img src={att.previewUrl} alt={att.name} className="attachment-msg-img" />
+                          ) : (
+                            <span>📎</span>
+                          )}
+                          <span>{att.rel_path}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 {pendingApproval && (
                   <div className="approval-card" role="region" aria-label="Tool approval request">
                     <strong>Approval Required: {pendingApproval.tool_name}</strong>
@@ -766,8 +1087,65 @@ export function App() {
             )}
           </div>
 
-          <form className="composer" onSubmit={handleSend}>
+          <form
+            className={`composer ${composerDragOver ? "drag-over" : ""}`}
+            onSubmit={handleSend}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setComposerDragOver(true);
+            }}
+            onDragLeave={() => setComposerDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setComposerDragOver(false);
+              void handleAttachFiles(e.dataTransfer.files);
+            }}
+          >
+            <input
+              ref={promptFileInputRef}
+              type="file"
+              multiple
+              style={{ display: "none" }}
+              onChange={(e) => {
+                void handleAttachFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            {pendingAttachments.length > 0 && (
+              <div className="attachment-strip" aria-label="Attached files">
+                {pendingAttachments.map((att, idx) => (
+                  <div key={`${att.rel_path}-${idx}`} className="attachment-chip">
+                    {att.is_image && att.previewUrl ? (
+                      <img src={att.previewUrl} alt={att.name} className="attachment-thumb" />
+                    ) : (
+                      <span>📎</span>
+                    )}
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={att.rel_path}>
+                      {att.name} ({formatBytes(att.size)})
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: "0 5px", lineHeight: "16px" }}
+                      onClick={() => removePendingAttachment(idx)}
+                      aria-label={`Remove ${att.name}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="composer-controls">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => promptFileInputRef.current?.click()}
+                disabled={running || uploadingFiles}
+                title="Upload file or image (e.g. logo) into project uploads/"
+              >
+                {uploadingFiles ? "Uploading..." : "+ Attach File"}
+              </button>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
                 <input
                   type="checkbox"
@@ -789,9 +1167,16 @@ export function App() {
             <div className="composer-input-row">
               <textarea
                 className="textarea"
-                placeholder="Type your prompt..."
+                placeholder="Type your prompt, or drag/paste files & images (e.g. logo.png)..."
                 value={promptText}
                 onChange={(e) => setPromptText(e.target.value)}
+                onPaste={(e) => {
+                  const files = Array.from(e.clipboardData.files || []);
+                  if (files.length > 0) {
+                    e.preventDefault();
+                    void handleAttachFiles(files);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -799,7 +1184,11 @@ export function App() {
                   }
                 }}
               />
-              <button type="submit" className="btn btn-primary" disabled={running || !promptText.trim()}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={running || uploadingFiles || (!promptText.trim() && pendingAttachments.length === 0)}
+              >
                 Send
               </button>
             </div>
@@ -952,7 +1341,7 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
-                  onClick={async () => setChecksEval(await api.runChecksNow())}
+                  onClick={async () => setChecksEval(await api.runChecksNow(activeProjectId))}
                 >
                   Run Checks
                 </button>
@@ -979,7 +1368,7 @@ export function App() {
                             className="btn btn-sm btn-primary"
                             onClick={async () => {
                               await api.approveCheck(c.spec_id, c.check_name, c.command);
-                              setChecksEval(await api.runChecksNow());
+                              setChecksEval(await api.runChecksNow(activeProjectId));
                             }}
                           >
                             Approve Exact Command
@@ -1039,7 +1428,7 @@ export function App() {
                       onClick={async () => {
                         setAppError("");
                         try {
-                          const st = await api.startAppPreview(appCommand, appRootDir);
+                          const st = await api.startAppPreview(appCommand, appRootDir, activeProjectId);
                           setAppStatus(st);
                           setIframeKey((k) => k + 1);
                         } catch (err) {
@@ -1102,6 +1491,122 @@ export function App() {
           </div>
         </section>
       </div>
+
+      {projectModalOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.65)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 50,
+          }}
+        >
+          <div className="login-card" style={{ maxWidth: 540, width: "92vw" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong>Projects &amp; Working Directories</strong>
+              <button type="button" className="btn btn-sm" onClick={() => setProjectModalOpen(false)}>
+                Close
+              </button>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 180, overflowY: "auto" }}>
+              {projects.map((p) => (
+                <div
+                  key={p.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    border: `1px solid ${p.id === activeProjectId ? "var(--accent)" : "var(--border)"}`,
+                    background: "var(--bg-elev)",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</div>
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      {p.workdir === "." ? "/workspace" : `/workspace/${p.workdir}`}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {p.id !== activeProjectId && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={async () => {
+                          setProjectModalOpen(false);
+                          await handleSelectProject(p.id);
+                        }}
+                      >
+                        Switch
+                      </button>
+                    )}
+                    {p.id !== "default" && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => void handleDeleteProject(p.id)}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <form onSubmit={handleCreateProject} style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+              <strong style={{ fontSize: 13 }}>New Project</strong>
+              <input
+                className="input"
+                placeholder="Project name (e.g. Landing Page)"
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                required
+              />
+              <input
+                className="input"
+                placeholder="Working directory inside /workspace (e.g. landing-page or .)"
+                value={newProjectWorkdir}
+                onChange={(e) => setNewProjectWorkdir(e.target.value)}
+              />
+              {workspaceDirs.length > 0 && (
+                <div>
+                  <div className="muted" style={{ fontSize: 11, marginBottom: 4 }}>
+                    Existing folders in /workspace (click to select):
+                  </div>
+                  <div className="dir-chip-list">
+                    {workspaceDirs.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ fontSize: 11, padding: "2px 8px" }}
+                        onClick={() => setNewProjectWorkdir(d)}
+                      >
+                        {d === "." ? "/workspace (root)" : d}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {projectError && <div style={{ color: "var(--danger)", fontSize: 12 }}>{projectError}</div>}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setProjectModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Create &amp; Switch
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {loginModalUrl && (
         <div

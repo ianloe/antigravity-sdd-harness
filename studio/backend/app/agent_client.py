@@ -54,6 +54,7 @@ class AgentBackend(ABC):
         mode: str,
         on_event: Callable[[dict[str, Any]], Awaitable[None]],
         cancel_event: asyncio.Event,
+        workdir: str = ".",
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -95,15 +96,17 @@ class FakeBackend(AgentBackend):
         mode: str,
         on_event: Callable[[dict[str, Any]], Awaitable[None]],
         cancel_event: asyncio.Event,
+        workdir: str = ".",
     ) -> dict[str, Any]:
         cid = conversation_id or str(uuid.uuid4())
         lower = prompt.lower()
+        cwd_display = "/workspace" if not workdir or workdir == "." else f"/workspace/{workdir}"
 
         init_evt = {
             "event": "init",
             "conversation_id": cid,
             "init": {
-                "cwd": "/workspace",
+                "cwd": cwd_display,
                 "tools": ["view_file", "write_to_file", "replace_file_content", "run_command"],
                 "permission_mode": "plan" if mode == "plan" else "request-review",
                 "model": model or "gemini-4-hydrogen-medium",
@@ -390,6 +393,7 @@ class LiveAgentBackend(AgentBackend):
         mode: str,
         on_event: Callable[[dict[str, Any]], Awaitable[None]],
         cancel_event: asyncio.Event,
+        workdir: str = ".",
     ) -> dict[str, Any]:
         last_result: dict[str, Any] | None = None
         exit_rc: int | None = None
@@ -415,6 +419,7 @@ class LiveAgentBackend(AgentBackend):
                         "model": model,
                         "mode": mode,
                         "timeout_seconds": 300,
+                        "workdir": workdir,
                     },
                 ) as resp:
                     if resp.status_code != 200:

@@ -53,9 +53,18 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                workdir TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
+                project_id TEXT NOT NULL DEFAULT 'default',
                 agy_conversation_id TEXT,
                 model TEXT,
                 created_at TEXT NOT NULL,
@@ -106,6 +115,10 @@ def init_db() -> None:
             # Clear legacy unhashed/non-expiring tokens
             conn.execute("DELETE FROM auth_tokens")
             conn.commit()
+        scols = [r["name"] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()]
+        if "project_id" not in scols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN project_id TEXT NOT NULL DEFAULT 'default'")
+            conn.commit()
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(turns)").fetchall()]
         if "commit_sha" not in cols:
             conn.execute("ALTER TABLE turns ADD COLUMN commit_sha TEXT")
@@ -115,6 +128,17 @@ def init_db() -> None:
             conn.commit()
         if "modified_tests" not in cols:
             conn.execute("ALTER TABLE turns ADD COLUMN modified_tests INTEGER NOT NULL DEFAULT 0")
+            conn.commit()
+        if "attachments_json" not in cols:
+            conn.execute("ALTER TABLE turns ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+            conn.commit()
+        # Seed default project
+        if not conn.execute("SELECT 1 FROM projects WHERE id = 'default'").fetchone():
+            now = _now()
+            conn.execute(
+                "INSERT INTO projects (id, name, workdir, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                ("default", "Workspace Root", ".", now, now),
+            )
             conn.commit()
         # M7 migration: ensure every check entry in specs.checks_json has a `covers` list
         for srow in conn.execute("SELECT id, checks_json FROM specs").fetchall():
@@ -471,25 +495,106 @@ def approve_check(spec_id: str, check_name: str, command: str) -> None:
         conn.close()
 
 
-def list_sessions() -> list[dict]:
+def _slugify_project_id(name: str) -> str:
+    import re
+    slug = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-_")
+    if not slug or not slug[0].isalnum():
+        slug = f"proj-{uuid.uuid4().hex[:6]}"
+    return slug[:64]
+
+
+def list_projects() -> list[dict]:
     conn = get_conn()
     try:
-        rows = conn.execute(
-            "SELECT * FROM sessions ORDER BY updated_at DESC"
-        ).fetchall()
+        rows = conn.execute("SELECT * FROM projects ORDER BY (id = 'default') DESC, updated_at DESC").fetchall()
         return [dict(r) for r in rows]
     finally:
         conn.close()
 
 
-def create_session(title: str = "New Session", model: str | None = None) -> dict:
+def get_project(project_id: str) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def create_project(name: str, workdir: str, project_id: str | None = None) -> dict:
+    pid = project_id or _slugify_project_id(name)
+    now = _now()
+    conn = get_conn()
+    try:
+        if conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone():
+            pid = f"{pid[:56]}-{uuid.uuid4().hex[:6]}"
+        conn.execute(
+            "INSERT INTO projects (id, name, workdir, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (pid, name, workdir, now, now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def update_project(project_id: str, name: str | None = None, workdir: str | None = None) -> dict | None:
+    conn = get_conn()
+    try:
+        existing = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not existing:
+            return None
+        new_name = name if name is not None else existing["name"]
+        new_workdir = workdir if workdir is not None else existing["workdir"]
+        conn.execute(
+            "UPDATE projects SET name = ?, workdir = ?, updated_at = ? WHERE id = ?",
+            (new_name, new_workdir, _now(), project_id),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def delete_project(project_id: str) -> bool:
+    if project_id == "default":
+        return False
+    conn = get_conn()
+    try:
+        cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def list_sessions(project_id: str | None = None) -> list[dict]:
+    conn = get_conn()
+    try:
+        if project_id:
+            rows = conn.execute(
+                "SELECT * FROM sessions WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM sessions ORDER BY updated_at DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def create_session(title: str = "New Session", model: str | None = None, project_id: str = "default") -> dict:
     sid = str(uuid.uuid4())
     now = _now()
     conn = get_conn()
     try:
         conn.execute(
-            "INSERT INTO sessions (id, title, agy_conversation_id, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (sid, title, None, model, now, now),
+            "INSERT INTO sessions (id, title, project_id, agy_conversation_id, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (sid, title, project_id, None, model, now, now),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
@@ -503,6 +608,36 @@ def get_session(session_id: str) -> dict | None:
     try:
         row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def update_session(session_id: str, title: str | None = None, project_id: str | None = None) -> dict | None:
+    conn = get_conn()
+    try:
+        existing = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if not existing:
+            return None
+        new_title = title if title is not None else existing["title"]
+        new_pid = project_id if project_id is not None else existing["project_id"]
+        conn.execute(
+            "UPDATE sessions SET title = ?, project_id = ?, updated_at = ? WHERE id = ?",
+            (new_title, new_pid, _now(), session_id),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def delete_session(session_id: str) -> bool:
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM turns WHERE session_id = ?", (session_id,))
+        cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 
@@ -550,6 +685,7 @@ def list_turns(session_id: str) -> list[dict]:
                     "commit_sha": r["commit_sha"],
                     "base_commit_sha": r["base_commit_sha"],
                     "modified_tests": bool(r["modified_tests"]) if "modified_tests" in r.keys() else False,
+                    "attachments": json.loads(r["attachments_json"]) if ("attachments_json" in r.keys() and r["attachments_json"]) else [],
                     "created_at": r["created_at"],
                 }
             )
@@ -579,6 +715,7 @@ def get_turn(turn_id: str) -> dict | None:
             "commit_sha": r["commit_sha"],
             "base_commit_sha": r["base_commit_sha"],
             "modified_tests": bool(r["modified_tests"]) if "modified_tests" in r.keys() else False,
+            "attachments": json.loads(r["attachments_json"]) if ("attachments_json" in r.keys() and r["attachments_json"]) else [],
             "created_at": r["created_at"],
         }
     finally:
@@ -600,14 +737,15 @@ def save_turn(
     commit_sha: str | None = None,
     base_commit_sha: str | None = None,
     modified_tests: bool = False,
+    attachments: list[dict] | None = None,
 ) -> None:
     conn = get_conn()
     try:
         conn.execute(
             """
             INSERT OR REPLACE INTO turns
-            (id, session_id, prompt, mode, model, status, response, events_json, active_specs_json, usage_json, error, commit_sha, base_commit_sha, modified_tests, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, session_id, prompt, mode, model, status, response, events_json, active_specs_json, usage_json, error, commit_sha, base_commit_sha, modified_tests, attachments_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 turn_id,
@@ -624,6 +762,7 @@ def save_turn(
                 commit_sha,
                 base_commit_sha,
                 1 if modified_tests else 0,
+                json.dumps(attachments or []),
                 _now(),
             ),
         )

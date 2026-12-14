@@ -45,7 +45,8 @@ Browser (127.0.0.1:8080)
 ![Spec Studio Three-Panel Dashboard](assets/spec-studio-screenshot.jpg)
 
 - **Specs (Left)**: Create, edit, duplicate, delete, search, toggle, and drag-and-drop import/export `.md` specs. Includes a bidirectional **Form ↔ Markdown** editor, priority ordering, token/byte budget warnings, and duplicate/conflict detection. Ships with `security-baseline`, `testing`, and `python-style` enabled by default, plus all **116 SpecCraft library specs** from [sdd.ianloehome.net](https://sdd.ianloehome.net) (across Architecture, Engineering, Security, Design, Data, Quality, Operations, and AI & agents) pre-loaded in `on_demand` mode ready to toggle on.
-- **Prompt (Centre)**: Streaming chat with session history, active spec chips, model selector (`agy models`), **Plan first** (`--mode plan`) with one-click **Approve & Run Plan**, Stop/cancel, and interactive **Approve / Deny** cards for gated commands.
+- **Prompt (Centre)**: Streaming chat with **Projects & Working Directories** (switch or create projects scoped to subdirectories under `/workspace` via `Project:` / `+ Project` / `Change Dir`, with isolated sessions, git history, checks, and previews), session **+ New / Rename / Delete**, **file & image uploads** (`+ Attach File`, drag-and-drop, or clipboard paste saved to `<project_workdir>/uploads/` with chat thumbnails), active spec chips, model selector (`agy models`), **Plan first** (`--mode plan`) with one-click **Approve & Run Plan**, Stop/cancel, and interactive **Approve / Deny** cards for gated commands.
+- **Top Bar**: Backend switcher, `agy` OAuth sign-in, Project switcher, and **Light / Dark mode** toggle (`☀ Light` / `🌙 Dark`).
 - **Preview (Right)**:
   - **Activity**: Live timeline of steps, tool calls, command output, `stderr` soft-denials, and token usage.
   - **Changes**: Per-turn git commit file tree, unified diffs, and one-click turn revert.
@@ -112,7 +113,7 @@ Before every turn, Spec Studio regenerates `./generated_agents/` (mounted read-o
 
 ## Running Tests
 
-- **Backend unit & security regression tests** (30 tests in the isolated `test` build stage):
+- **Backend unit & security regression tests** (32 tests in the isolated `test` build stage):
   ```bash
   docker build --target test -t ag-harness-studio-test ./studio
   docker run --rm ag-harness-studio-test

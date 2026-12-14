@@ -1,4 +1,4 @@
-import type { AppPreviewStatus, ChecksEvaluation, ModelOption, Session, SpecAnalysis, SpecItem, StreamEvent, Turn, TurnDiff } from "./types";
+import type { AppPreviewStatus, AttachmentItem, ChecksEvaluation, ModelOption, Project, Session, SpecAnalysis, SpecItem, StreamEvent, Turn, TurnDiff } from "./types";
 
 const TOKEN_KEY = "spec_studio_bearer_token";
 
@@ -111,18 +111,18 @@ export async function approveCheck(specId: string, checkName: string, command: s
   });
 }
 
-export async function runChecksNow(): Promise<ChecksEvaluation> {
-  return apiFetch("/api/checks/run", { method: "POST" });
+export async function runChecksNow(projectId = "default"): Promise<ChecksEvaluation> {
+  return apiFetch(`/api/checks/run?project_id=${encodeURIComponent(projectId)}`, { method: "POST" });
 }
 
 export async function fetchAppStatus(): Promise<AppPreviewStatus> {
   return apiFetch("/api/app/status");
 }
 
-export async function startAppPreview(command: string, rootDir = ""): Promise<AppPreviewStatus> {
+export async function startAppPreview(command: string, rootDir = "", projectId = "default"): Promise<AppPreviewStatus> {
   return apiFetch("/api/app/start", {
     method: "POST",
-    body: JSON.stringify({ command, root_dir: rootDir }),
+    body: JSON.stringify({ command, root_dir: rootDir, project_id: projectId }),
   });
 }
 
@@ -196,17 +196,80 @@ export async function toggleSpec(specId: string, enabled: boolean): Promise<{ sp
   );
 }
 
-export async function fetchSessions(): Promise<Session[]> {
-  const data = await apiFetch<{ sessions: Session[] }>("/api/sessions");
+export async function fetchProjects(): Promise<Project[]> {
+  const data = await apiFetch<{ projects: Project[] }>("/api/projects");
+  return data.projects;
+}
+
+export async function createProject(name: string, workdir: string): Promise<Project> {
+  const data = await apiFetch<{ project: Project }>("/api/projects", {
+    method: "POST",
+    body: JSON.stringify({ name, workdir }),
+  });
+  return data.project;
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  await apiFetch(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
+}
+
+export async function fetchWorkspaceDirs(): Promise<string[]> {
+  const data = await apiFetch<{ dirs: string[] }>("/api/workspace/dirs");
+  return data.dirs;
+}
+
+export async function uploadProjectFiles(
+  projectId: string,
+  files: Array<{ name: string; content_type: string; data_base64: string }>,
+): Promise<AttachmentItem[]> {
+  const data = await apiFetch<{ files: AttachmentItem[] }>(
+    `/api/projects/${encodeURIComponent(projectId)}/uploads`,
+    {
+      method: "POST",
+      body: JSON.stringify({ files }),
+    },
+  );
+  return data.files;
+}
+
+export async function fetchUploadBlobUrl(projectId: string, filename: string): Promise<string> {
+  const token = getToken();
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/uploads/${encodeURIComponent(filename)}`,
+    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function fetchSessions(projectId?: string): Promise<Session[]> {
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+  const data = await apiFetch<{ sessions: Session[] }>(`/api/sessions${qs}`);
   return data.sessions;
 }
 
-export async function createSession(title = "New Session", model?: string): Promise<Session> {
+export async function createSession(title = "New Session", model?: string, projectId = "default"): Promise<Session> {
   const data = await apiFetch<{ session: Session }>("/api/sessions", {
     method: "POST",
-    body: JSON.stringify({ title, model }),
+    body: JSON.stringify({ title, model, project_id: projectId }),
   });
   return data.session;
+}
+
+export async function updateSession(
+  sessionId: string,
+  payload: { title?: string; project_id?: string },
+): Promise<Session> {
+  const data = await apiFetch<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  return data.session;
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
 }
 
 export async function fetchTurns(sessionId: string): Promise<{ session: Session; turns: Turn[] }> {
@@ -224,13 +287,13 @@ export async function submitApproval(approvalId: string, decision: "auto_approve
   });
 }
 
-export async function acceptSteeringChanges(): Promise<{ accepted: boolean; files: string[] }> {
-  return apiFetch("/api/steering/accept", { method: "POST" });
+export async function acceptSteeringChanges(projectId = "default"): Promise<{ accepted: boolean; files: string[] }> {
+  return apiFetch(`/api/steering/accept?project_id=${encodeURIComponent(projectId)}`, { method: "POST" });
 }
 
 export async function streamPrompt(
   sessionId: string,
-  payload: { prompt: string; model?: string; mode: "default" | "accept-edits" | "auto" | "plan" },
+  payload: { prompt: string; model?: string; mode: "default" | "accept-edits" | "auto" | "plan"; attachments?: AttachmentItem[] },
   onEvent: (evt: StreamEvent) => void,
 ): Promise<void> {
   const token = getToken();

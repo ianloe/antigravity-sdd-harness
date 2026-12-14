@@ -38,9 +38,26 @@ export interface ModelOption {
   label: string;
 }
 
+export interface Project {
+  id: string;
+  name: string;
+  workdir: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AttachmentItem {
+  name: string;
+  rel_path: string;
+  content_type: string;
+  size: number;
+  is_image: boolean;
+}
+
 export interface Session {
   id: string;
   title: string;
+  project_id?: string;
   agy_conversation_id: string | null;
   model: string | null;
   created_at: string;
@@ -102,6 +119,7 @@ export interface Turn {
   error?: string | null;
   commit_sha?: string | null;
   modified_tests?: boolean;
+  attachments?: AttachmentItem[];
   created_at: string;
 }
 

@@ -17,6 +17,21 @@ def reject_newlines(value: str, field_name: str) -> str:
     return value
 
 
+def validate_workdir(value: str) -> str:
+    cleaned = value.strip().replace("\\", "/")
+    if not cleaned or cleaned == ".":
+        return "."
+    if cleaned.startswith("/") or "\x00" in cleaned or "\n" in cleaned or "\r" in cleaned:
+        raise ValueError("Working directory must be a relative path inside /workspace")
+    parts = [p for p in cleaned.split("/") if p and p != "."]
+    if not parts:
+        return "."
+    for part in parts:
+        if part in ("..", ".git", ".agents"):
+            raise ValueError(f"Invalid working directory segment: {part}")
+    return "/".join(parts)
+
+
 class LoginRequest(BaseModel):
     password: str
 
@@ -58,15 +73,106 @@ class SpecItem(BaseModel):
         return reject_newlines(v, info.field_name)
 
 
+class CreateProjectRequest(BaseModel):
+    name: str
+    workdir: str = "."
+    id: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, v: str) -> str:
+        v = reject_newlines(v.strip(), "name")
+        if not v:
+            raise ValueError("Project name cannot be empty")
+        return v[:80]
+
+    @field_validator("workdir")
+    @classmethod
+    def _check_workdir(cls, v: str) -> str:
+        return validate_workdir(v)
+
+    @field_validator("id")
+    @classmethod
+    def _check_id(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return validate_spec_id(v)
+
+
+class UpdateProjectRequest(BaseModel):
+    name: str | None = None
+    workdir: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = reject_newlines(v.strip(), "name")
+        if not v:
+            raise ValueError("Project name cannot be empty")
+        return v[:80]
+
+    @field_validator("workdir")
+    @classmethod
+    def _check_workdir(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return validate_workdir(v)
+
+
 class CreateSessionRequest(BaseModel):
     title: str = "New Session"
     model: str | None = None
+    project_id: str = "default"
+
+
+class UpdateSessionRequest(BaseModel):
+    title: str | None = None
+    project_id: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = reject_newlines(v.strip(), "title")
+        if not v:
+            raise ValueError("Session title cannot be empty")
+        return v[:120]
+
+
+class AttachmentItem(BaseModel):
+    name: str
+    rel_path: str
+    content_type: str = "application/octet-stream"
+    size: int = 0
+    is_image: bool = False
+
+    @field_validator("rel_path")
+    @classmethod
+    def _check_rel_path(cls, v: str) -> str:
+        cleaned = v.strip().replace("\\", "/")
+        if not cleaned.startswith("uploads/") or ".." in cleaned.split("/") or "\x00" in cleaned:
+            raise ValueError("Attachment rel_path must be inside uploads/")
+        return cleaned
+
+
+class UploadFileItem(BaseModel):
+    name: str
+    content_type: str = "application/octet-stream"
+    data_base64: str
+
+
+class UploadFilesRequest(BaseModel):
+    files: list[UploadFileItem] = Field(default_factory=list)
 
 
 class PromptRequest(BaseModel):
     prompt: str
     model: str | None = None
     mode: Literal["default", "accept-edits", "auto", "plan"] = "default"
+    attachments: list[AttachmentItem] = Field(default_factory=list)
 
 
 class ApprovalDecisionRequest(BaseModel):

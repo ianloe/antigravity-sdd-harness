@@ -1,6 +1,8 @@
 import asyncio
+import base64
 import json
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,7 +18,19 @@ from pydantic import BaseModel, ValidationError
 from . import auth, checks, compiler, db, git_ops, steering_guard
 from .agent_client import AgentBackend, FakeBackend, LiveAgentBackend
 from .app_runner import AppPreviewRunner
-from .models import ApprovalDecisionRequest, CreateSessionRequest, LoginRequest, PromptRequest, SpecItem, validate_spec_id
+from .models import (
+    ApprovalDecisionRequest,
+    CreateProjectRequest,
+    CreateSessionRequest,
+    LoginRequest,
+    PromptRequest,
+    SpecItem,
+    UpdateProjectRequest,
+    UpdateSessionRequest,
+    UploadFilesRequest,
+    validate_spec_id,
+    validate_workdir,
+)
 
 RUNNER_URL = os.environ.get("RUNNER_URL", "http://agent:8090")
 RUNNER_TOKEN = os.environ.get("RUNNER_TOKEN", "")
@@ -63,7 +77,7 @@ async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -315,17 +329,180 @@ async def toggle_spec(spec_id: str, enabled: bool) -> dict[str, Any]:
     return {"spec": spec, "analysis": compiler.analyze_specs(specs)}
 
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+SKIP_DIR_SCAN = {".git", ".agents", "node_modules", "__pycache__", ".venv", "venv", "uploads"}
+
+
+def _resolve_project(project_id: str | None = None) -> tuple[dict[str, Any], Path]:
+    pid = project_id or "default"
+    proj = db.get_project(pid)
+    if not proj:
+        proj = db.get_project("default") or {"id": "default", "name": "Workspace Root", "workdir": "."}
+    workdir = validate_workdir(proj.get("workdir", "."))
+    base = WORKSPACE_DIR.resolve()
+    target = base if workdir == "." else (base / workdir).resolve()
+    if target != base and not target.is_relative_to(base):
+        raise HTTPException(status_code=400, detail="Project working directory escapes /workspace")
+    target.mkdir(parents=True, exist_ok=True)
+    return proj, target
+
+
+def _sanitize_upload_filename(raw_name: str) -> str:
+    base = Path(raw_name.replace("\\", "/")).name
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._")
+    if not cleaned:
+        cleaned = f"file-{uuid.uuid4().hex[:8]}"
+    return cleaned[:120]
+
+
+@app.get("/api/projects", dependencies=[Depends(auth.require_auth)])
+async def list_projects() -> dict[str, Any]:
+    return {"projects": db.list_projects()}
+
+
+@app.post("/api/projects", dependencies=[Depends(auth.require_auth)])
+async def create_project(req: CreateProjectRequest) -> dict[str, Any]:
+    proj = db.create_project(req.name, req.workdir, req.id)
+    _, pdir = _resolve_project(proj["id"])
+    git_ops.ensure_git_repo(pdir, project_id=proj["id"])
+    return {"project": proj}
+
+
+@app.put("/api/projects/{project_id}", dependencies=[Depends(auth.require_auth)])
+async def update_project(project_id: str, req: UpdateProjectRequest) -> dict[str, Any]:
+    validate_spec_id(project_id)
+    proj = db.update_project(project_id, name=req.name, workdir=req.workdir)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    _, pdir = _resolve_project(proj["id"])
+    git_ops.ensure_git_repo(pdir, project_id=proj["id"])
+    return {"project": proj}
+
+
+@app.delete("/api/projects/{project_id}", dependencies=[Depends(auth.require_auth)])
+async def delete_project(project_id: str) -> dict[str, bool]:
+    if project_id == "default":
+        raise HTTPException(status_code=400, detail="Cannot delete default project")
+    validate_spec_id(project_id)
+    if not db.delete_project(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"deleted": True}
+
+
+@app.get("/api/workspace/dirs", dependencies=[Depends(auth.require_auth)])
+async def list_workspace_dirs() -> dict[str, Any]:
+    base = WORKSPACE_DIR.resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    dirs = ["."]
+    for first in sorted(base.iterdir()):
+        if not first.is_dir() or first.name.startswith(".") or first.name in SKIP_DIR_SCAN:
+            continue
+        rel1 = first.relative_to(base).as_posix()
+        dirs.append(rel1)
+        try:
+            for second in sorted(first.iterdir()):
+                if not second.is_dir() or second.name.startswith(".") or second.name in SKIP_DIR_SCAN:
+                    continue
+                dirs.append(second.relative_to(base).as_posix())
+        except OSError:
+            continue
+    return {"dirs": dirs}
+
+
+@app.post("/api/projects/{project_id}/uploads", dependencies=[Depends(auth.require_auth)])
+async def upload_project_files(project_id: str, req: UploadFilesRequest) -> dict[str, Any]:
+    validate_spec_id(project_id)
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    _, pdir = _resolve_project(project_id)
+    uploads_dir = (pdir / "uploads").resolve()
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+
+    saved: list[dict[str, Any]] = []
+    for item in req.files:
+        raw_b64 = item.data_base64.split(",", 1)[-1]
+        try:
+            raw_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 data for {item.name}")
+        if len(raw_bytes) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=400, detail=f"File {item.name} exceeds 10 MB limit")
+
+        safe_name = _sanitize_upload_filename(item.name)
+        dest = (uploads_dir / safe_name).resolve()
+        if dest.exists():
+            stem = Path(safe_name).stem
+            suffix = Path(safe_name).suffix
+            safe_name = f"{stem}-{uuid.uuid4().hex[:6]}{suffix}"
+            dest = (uploads_dir / safe_name).resolve()
+        if not dest.is_relative_to(uploads_dir):
+            raise HTTPException(status_code=400, detail="Invalid upload filename")
+        dest.write_bytes(raw_bytes)
+        ctype = (item.content_type or "application/octet-stream").strip()
+        is_image = ctype.startswith("image/") or dest.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
+        saved.append(
+            {
+                "name": safe_name,
+                "rel_path": f"uploads/{safe_name}",
+                "content_type": ctype,
+                "size": len(raw_bytes),
+                "is_image": is_image,
+            }
+        )
+    return {"files": saved}
+
+
+@app.get("/api/projects/{project_id}/uploads/{filename}", dependencies=[Depends(auth.require_auth)])
+async def get_project_upload(project_id: str, filename: str) -> FileResponse:
+    validate_spec_id(project_id)
+    _, pdir = _resolve_project(project_id)
+    uploads_dir = (pdir / "uploads").resolve()
+    safe_name = Path(filename).name
+    target = (uploads_dir / safe_name).resolve()
+    if not target.is_relative_to(uploads_dir) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Uploaded file not found")
+    return FileResponse(target)
+
+
 @app.get("/api/sessions", dependencies=[Depends(auth.require_auth)])
-async def get_sessions() -> dict[str, Any]:
-    sessions = db.list_sessions()
+async def get_sessions(project_id: str | None = None) -> dict[str, Any]:
+    if project_id:
+        validate_spec_id(project_id)
+    sessions = db.list_sessions(project_id=project_id)
     if not sessions:
-        sessions = [db.create_session("Default Session")]
+        pid = project_id or "default"
+        sessions = [db.create_session("Default Session", project_id=pid)]
     return {"sessions": sessions}
 
 
 @app.post("/api/sessions", dependencies=[Depends(auth.require_auth)])
 async def create_session(req: CreateSessionRequest) -> dict[str, Any]:
-    return {"session": db.create_session(req.title, req.model)}
+    validate_spec_id(req.project_id)
+    if not db.get_project(req.project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"session": db.create_session(req.title, req.model, project_id=req.project_id)}
+
+
+@app.put("/api/sessions/{session_id}", dependencies=[Depends(auth.require_auth)])
+async def update_session_endpoint(session_id: str, req: UpdateSessionRequest) -> dict[str, Any]:
+    if req.project_id is not None:
+        validate_spec_id(req.project_id)
+        if not db.get_project(req.project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+    sess = db.update_session(session_id, title=req.title, project_id=req.project_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"session": sess}
+
+
+@app.delete("/api/sessions/{session_id}", dependencies=[Depends(auth.require_auth)])
+async def delete_session_endpoint(session_id: str) -> dict[str, bool]:
+    if session_id in active_runs:
+        raise HTTPException(status_code=409, detail="Cannot delete session while a turn is running")
+    if not db.delete_session(session_id):
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"deleted": True}
 
 
 @app.get("/api/sessions/{session_id}/turns", dependencies=[Depends(auth.require_auth)])
@@ -358,7 +535,9 @@ async def turn_diff(turn_id: str) -> dict[str, Any]:
     turn = db.get_turn(turn_id)
     if not turn:
         raise HTTPException(status_code=404, detail="Turn not found")
-    return git_ops.get_turn_diff(WORKSPACE_DIR, turn.get("commit_sha"), turn.get("base_commit_sha"))
+    session = db.get_session(turn["session_id"])
+    proj, pdir = _resolve_project(session.get("project_id") if session else "default")
+    return git_ops.get_turn_diff(pdir, turn.get("commit_sha"), turn.get("base_commit_sha"), project_id=proj["id"])
 
 
 class CheckApproveRequest(BaseModel):
@@ -370,6 +549,7 @@ class CheckApproveRequest(BaseModel):
 class AppStartRequest(BaseModel):
     command: str = ""
     root_dir: str = ""
+    project_id: str = "default"
 
 
 @app.get("/api/checks/latest", dependencies=[Depends(auth.require_auth)])
@@ -384,10 +564,11 @@ async def approve_check_cmd(req: CheckApproveRequest) -> dict[str, bool]:
 
 
 @app.post("/api/checks/run", dependencies=[Depends(auth.require_auth)])
-async def run_checks_now() -> dict[str, Any]:
+async def run_checks_now(project_id: str = "default") -> dict[str, Any]:
     global latest_checks_eval
+    proj, pdir = _resolve_project(project_id)
     latest_checks_eval = await checks.evaluate_active_checks(
-        WORKSPACE_DIR, db.list_specs(), db.get_approved_checks()
+        pdir, db.list_specs(), db.get_approved_checks(), workdir=proj["workdir"]
     )
     return latest_checks_eval
 
@@ -400,7 +581,8 @@ async def get_app_status() -> dict[str, Any]:
 @app.post("/api/app/start", dependencies=[Depends(auth.require_auth)])
 async def start_app_preview(req: AppStartRequest) -> dict[str, Any]:
     try:
-        return await app_runner.start(req.command, req.root_dir)
+        proj, _ = _resolve_project(req.project_id)
+        return await app_runner.start(req.command, req.root_dir, workdir=proj["workdir"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -415,26 +597,34 @@ async def turn_revert(turn_id: str) -> dict[str, Any]:
     turn = db.get_turn(turn_id)
     if not turn or not turn.get("commit_sha"):
         raise HTTPException(status_code=404, detail="No commit recorded for this turn")
-    return git_ops.revert_turn(WORKSPACE_DIR, turn["commit_sha"], turn.get("base_commit_sha"))
+    session = db.get_session(turn["session_id"])
+    proj, pdir = _resolve_project(session.get("project_id") if session else "default")
+    return git_ops.revert_turn(pdir, turn["commit_sha"], turn.get("base_commit_sha"), project_id=proj["id"])
 
 
-def _get_steering_changes() -> list[dict[str, Any]]:
-    raw = db.get_setting("steering_baseline")
+def _steering_setting_key(project_id: str) -> str:
+    return "steering_baseline" if project_id == "default" else f"steering_baseline:{project_id}"
+
+
+def _get_steering_changes(project_id: str = "default") -> list[dict[str, Any]]:
+    proj, pdir = _resolve_project(project_id)
+    raw = db.get_setting(_steering_setting_key(proj["id"]))
     baseline = json.loads(raw) if raw is not None else {}
-    current = steering_guard.scan_steering_files(WORKSPACE_DIR)
+    current = steering_guard.scan_steering_files(pdir)
     return steering_guard.diff_steering_snapshots(baseline, current)
 
 
 @app.get("/api/steering/status", dependencies=[Depends(auth.require_auth)])
-async def steering_status() -> dict[str, Any]:
-    changes = _get_steering_changes()
+async def steering_status(project_id: str = "default") -> dict[str, Any]:
+    changes = _get_steering_changes(project_id)
     return {"pending": len(changes) > 0, "changes": changes}
 
 
 @app.post("/api/steering/accept", dependencies=[Depends(auth.require_auth)])
-async def steering_accept() -> dict[str, Any]:
-    current = steering_guard.scan_steering_files(WORKSPACE_DIR)
-    db.set_setting("steering_baseline", json.dumps(current))
+async def steering_accept(project_id: str = "default") -> dict[str, Any]:
+    proj, pdir = _resolve_project(project_id)
+    current = steering_guard.scan_steering_files(pdir)
+    db.set_setting(_steering_setting_key(proj["id"]), json.dumps(current))
     return {"accepted": True, "files": sorted(current.keys())}
 
 
@@ -445,7 +635,10 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
         raise HTTPException(status_code=404, detail="Session not found")
     if session_id in active_runs:
         raise HTTPException(status_code=409, detail="A turn is already running for this session")
-    steering_changes = _get_steering_changes()
+    proj, pdir = _resolve_project(session.get("project_id"))
+    project_id = proj["id"]
+    workdir = proj["workdir"]
+    steering_changes = _get_steering_changes(project_id)
     if steering_changes:
         raise HTTPException(
             status_code=409,
@@ -453,6 +646,20 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
                 "message": "Steering files (AGENTS.md / GEMINI.md / nested .agents) changed and require review before continuing.",
                 "changes": steering_changes,
             },
+        )
+
+    attachments_dicts = [a.model_dump() for a in req.attachments]
+    agent_prompt = req.prompt
+    if attachments_dicts:
+        lines = [
+            f"- {a['rel_path']} ({a.get('content_type', 'application/octet-stream')}, {a.get('size', 0)} bytes)"
+            for a in attachments_dicts
+        ]
+        agent_prompt = (
+            f"{req.prompt}\n\n"
+            f"[Attached files saved in the project working directory:\n"
+            + "\n".join(lines)
+            + "\n]"
         )
 
     turn_id = str(uuid.uuid4())
@@ -474,25 +681,26 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
 
     async def worker() -> None:
         global latest_checks_eval
-        base_commit_sha = git_ops.get_head_sha(WORKSPACE_DIR)
+        base_commit_sha = git_ops.get_head_sha(pdir, project_id=project_id)
         try:
             result = await get_backend().run_turn(
-                prompt=req.prompt,
+                prompt=agent_prompt,
                 conversation_id=session.get("agy_conversation_id"),
                 model=req.model or session.get("model"),
                 mode=req.mode,
                 on_event=on_event,
                 cancel_event=cancel_event,
+                workdir=workdir,
             )
             new_cid = result.get("conversation_id") if AGENT_BACKEND_MODE == "live" else None
-            commit_sha, git_err = git_ops.commit_turn(WORKSPACE_DIR, turn_id, req.prompt)
+            commit_sha, git_err = git_ops.commit_turn(pdir, turn_id, req.prompt, project_id=project_id)
             if git_err:
                 await queue.put({"event": "git_error", "error": git_err})
 
             # Run approved checks & up to 3 repair rounds on failure (skip in plan mode)
             if result.get("status") == "SUCCESS" and req.mode != "plan" and not cancel_event.is_set():
                 eval_res = await checks.evaluate_active_checks(
-                    WORKSPACE_DIR, all_specs, db.get_approved_checks()
+                    pdir, all_specs, db.get_approved_checks(), workdir=workdir
                 )
                 latest_checks_eval = eval_res
                 await queue.put({"event": "checks_update", "checks": eval_res})
@@ -509,21 +717,22 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
                         mode="default",
                         on_event=on_event,
                         cancel_event=cancel_event,
+                        workdir=workdir,
                     )
                     new_cid = result.get("conversation_id") if AGENT_BACKEND_MODE == "live" else None or new_cid
-                    r_sha, r_err = git_ops.commit_turn(WORKSPACE_DIR, turn_id, f"repair r{round_num}: {req.prompt}")
+                    r_sha, r_err = git_ops.commit_turn(pdir, turn_id, f"repair r{round_num}: {req.prompt}", project_id=project_id)
                     if r_err:
                         await queue.put({"event": "git_error", "error": r_err})
                     commit_sha = r_sha or commit_sha
                     eval_res = await checks.evaluate_active_checks(
-                        WORKSPACE_DIR, all_specs, db.get_approved_checks()
+                        pdir, all_specs, db.get_approved_checks(), workdir=workdir
                     )
                     latest_checks_eval = eval_res
                     await queue.put({"event": "checks_update", "checks": eval_res})
 
             modified_tests = False
             if commit_sha:
-                diff_info = git_ops.get_turn_diff(WORKSPACE_DIR, commit_sha, base_commit_sha)
+                diff_info = git_ops.get_turn_diff(pdir, commit_sha, base_commit_sha, project_id=project_id)
                 modified_tests = git_ops.detect_test_or_check_changes(diff_info.get("files", []))
 
             title_update = req.prompt[:48] if session.get("title") in ("New Session", "Default Session") else None
@@ -543,6 +752,7 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
                 commit_sha=commit_sha,
                 base_commit_sha=base_commit_sha,
                 modified_tests=modified_tests,
+                attachments=attachments_dicts,
             )
             await queue.put({"event": "turn_saved", "turn_id": turn_id, "commit_sha": commit_sha, "modified_tests": modified_tests})
         except Exception as exc:
@@ -561,6 +771,7 @@ async def run_prompt(session_id: str, req: PromptRequest) -> StreamingResponse:
                 active_specs=active_specs,
                 usage=None,
                 error=str(exc),
+                attachments=attachments_dicts,
             )
         finally:
             active_runs.pop(session_id, None)
